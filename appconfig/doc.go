@@ -1,11 +1,12 @@
 // Package appconfig loads layered JSON configuration for Visdom/Orca
 // services.
 //
-// # Loading
+// # Load
 //
-// Load reads app.default.json from an `fs.FS` and, when [Options].Environment
-// is non-empty, merges app.<environment>.json over the base file. Callers
-// select the environment explicitly, typically from ENV:
+// Load reads app.default.json from an `fs.FS`. If [Options].Environment is not
+// empty, Load also reads app.<environment>.json. Load merges the second file
+// over the first. Callers select the environment. A common choice is
+// os.Getenv("ENV"):
 //
 //	//go:embed config/*.json
 //	var configFS embed.FS
@@ -33,91 +34,100 @@
 //
 // # Substitution
 //
-// Every source file is scanned for ${name} references before JSON decoding.
-// Values from [Options].Substitutions are inserted verbatim, so they must be
-// valid JSON text for the position where they appear (for example a quoted
-// string inside a string value, or a bare number after a colon). Substitution
-// is not recursive.
+// Load scans each source file for ${name} references before JSON decoding.
+// Load replaces each reference with the value from [Options].Substitutions.
+// Load inserts the value as raw text. The value must be valid JSON for its
+// position. Use a quoted string inside a string value. Use a bare number after
+// a colon. Substitution does not repeat on inserted values.
 //
-// An undefined parameter, an empty or malformed name, or an unterminated
-// reference fails Load with an error naming the parameter and the file.
+// Load fails on these errors:
+//   - an undefined parameter
+//   - an empty or malformed name
+//   - an unterminated reference
+//
+// The error names the parameter and the file.
 //
 // # Merge rules
 //
 // Nested JSON objects merge recursively. Arrays, scalars, and null values in
-// the environment file replace the base value. Keys that exist only in the
-// environment file are added. The merged tree is private and immutable.
+// the environment file replace the base value. Load adds keys that exist only
+// in the environment file. The merged tree is private and immutable.
 //
 // # Lookup
 //
 // [Config.Lookup] takes a dot path. Empty paths and empty segments are
-// invalid. Strings, numbers, and booleans convert to text; number literals
+// invalid. Strings, numbers, and booleans convert to text. Number literals
 // keep their original form. Objects and arrays report [ErrType].
 //
-// [Config.LookupList] requires an array of strings, resolves every element
-// under the same rules, and returns a new slice.
+// [Config.LookupList] requires an array of strings. It resolves each element
+// with the same rules. It returns a new slice.
 //
-// Lookup errors are sentinels: [ErrNotFound] for a missing path or unset
-// environment variable, [ErrNull] for null, [ErrType] for an unusable shape,
-// and [ErrClosed] after Close. Use errors.Is to classify them.
+// Lookup errors are sentinels:
+//   - [ErrNotFound] for a missing path or an unset environment variable
+//   - [ErrNull] for a null value
+//   - [ErrType] for an unusable shape
+//   - [ErrClosed] after Close
+//
+// Use errors.Is to classify them.
 //
 // # Value resolvers
 //
-// Values of the form PREFIX:reference are resolved on every lookup:
+// Values of the form PREFIX:reference resolve on every lookup:
 //
 //	ENV:NAME                              environment variable
 //	GCPSECRET:SECRET/VERSION              Secret Manager payload
 //	GCPSECRETJSON:SECRET/VERSION/FIELD    scalar field of a JSON payload
 //
-// Prefix matching is case-insensitive. Surrounding spaces around the prefix
-// and reference are trimmed. Unknown prefixes, including URLs such as
-// https://..., return the stored string unchanged.
+// Prefix matching ignores case. Lookup trims spaces around the prefix and
+// reference. Unknown prefixes return the stored string unchanged. This
+// includes URLs such as https://...
 //
 // ENV reads the variable at lookup time. An unset variable reports
-// [ErrNotFound]; a variable set to the empty string returns "".
+// [ErrNotFound]. A variable with an empty value returns "".
 //
-// GCP secret versions accept latest or a positive number. The v1 form used by
+// GCP secret versions accept latest or a positive number. The v1 form in
 // existing dfconfig files is accepted and normalized to 1. GCPSECRETJSON
-// returns only a string, number, or boolean field; other shapes report
+// returns only a string, number, or boolean field. Other shapes report
 // [ErrNotFound], [ErrNull], or [ErrType]. Malformed references fail with a
 // descriptive error.
 //
-// When [Options].DisableGCPSecrets is true, every GCPSECRET and GCPSECRETJSON
-// reference returns the stored string unchanged and no Secret Manager client
-// is created.
+// If [Options].DisableGCPSecrets is true, every GCP reference returns the
+// stored string. No Secret Manager client is created.
 //
 // # GCP Secret Manager
 //
 // [Options].GCPProjectID is required only when enabled GCP resolution first
-// needs a client. The client is created lazily, reused for the Config
-// lifetime, and guarded by `lazy.Lazy`, so concurrent first lookups share one
+// needs a client. The client starts lazily and serves the whole Config
+// lifetime. `lazy.Lazy` guards startup. Concurrent first lookups share one
 // startup attempt. Every lookup calls Secret Manager with the caller's
-// context; payloads are not cached, so rotated secrets are visible on the next
-// lookup. Failed client startup is retried on the next lookup, as described by
-// `lazy.Lazy`.
+// context. Payloads are not cached. A rotated secret is visible on the next
+// lookup. A failed client startup retries on the next lookup, as `lazy.Lazy`
+// describes.
 //
-// Because `lazy.Lazy` deduplicates concurrent initialization with the first
-// caller's context, pass a context with enough lifetime for the first lookup
-// (a startup or request context with a deadline, not a context that is
-// cancelled immediately).
+// `lazy.Lazy` uses the first caller's context for startup. Pass a context with
+// enough lifetime for the first lookup. Do not pass a context that is
+// cancelled immediately.
 //
-// Close is idempotent, waits for active lookups, and closes only an already
-// created client. Later lookups return [ErrClosed].
+// Close is idempotent. It waits for active lookups. It closes only a client
+// that already exists. Later lookups return [ErrClosed].
 //
-// # Concurrency and logging
+// # Concurrency and logs
 //
-// Concurrent lookups are safe. The package writes no logs: it never prints the
+// Concurrent lookups are safe. The package writes no logs. It never prints the
 // merged configuration or resolved values. Errors may name configuration
-// paths, secret ids, versions, and resource names, but never payloads.
+// paths, secret ids, versions, and resource names. Errors never contain
+// payloads.
 //
 // # Differences from Java dfconfig
 //
-// This package intentionally differs from the Java library in several ways:
-// the environment is supplied explicitly instead of read inside Load;
-// lookups return sentinel errors instead of nullable strings; substitution
-// fails fast instead of leaving unresolved references in place; the caller
-// owns an explicit Close instead of creating a client per lookup; list lookups
-// require string elements instead of unchecked casts; numbers keep their
-// literal form; and the merged configuration is never logged. See
-// docs/adr-appconfig.md for the full decision record.
+// This package differs from the Java library in several ways:
+//   - The caller supplies the environment. Load does not read ENV.
+//   - Lookups return sentinel errors. They do not return nullable strings.
+//   - Substitution fails fast. Unresolved references do not remain in place.
+//   - The caller owns Close. The package does not create a client per lookup.
+//   - List lookups require string elements. They do not use unchecked casts.
+//   - Numbers keep their literal form.
+//   - The merged configuration is never logged.
+//
+// See docs/adr-appconfig.md for the full decision record.
 package appconfig

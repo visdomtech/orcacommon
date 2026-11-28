@@ -1,6 +1,6 @@
 # OrcaCommon — Shared Go Library
 
-Shared Go library for Visdom/Orca services. Provides reusable infrastructure: layered JSON application configuration with environment overrides and Secret Manager resolvers, PostgreSQL connection pooling and migrations (Atlas-based, with Cloud SQL and embedded Postgres support), CDN-hosted SPA serving with CSP nonce injection, transactional email via Mailgun, ephemeral token authentication for public API endpoints, and general-purpose utilities.
+Shared Go library for Visdom/Orca services. It provides layered JSON configuration, PostgreSQL connection pooling and migrations, CDN-hosted SPA serving, transactional email, ephemeral token authentication, and general utilities.
 
 **Module**: `github.com/visdomtech/orcacommon`
 **Go version**: 1.26.4
@@ -20,16 +20,16 @@ orcacommon/
 └── utils/              Struct↔map conversion, network helpers, embedded PG probes, slog handler
 ```
 
-All packages are stateless libraries consumed by downstream services. The only process-level side effect is `postgres.init()`, which registers a SIGTERM/SIGINT handler for graceful pool and embedded-PG shutdown.
+All packages are stateless libraries for downstream services. `postgres.init()` is the only process-level side effect. It registers a SIGTERM/SIGINT handler for graceful pool and embedded-PG shutdown.
 
-> **Internal dependencies:** `postgres/` imports `utils/` (for embedded-PG probes and `GetFreePort`). `litespaserver/` imports `ephemeralauth/` (when `PublicAuth` config is set). `appconfig/` imports `lazy/` for Secret Manager client initialization. All other packages are independent.
+> **Internal dependencies:** `postgres/` imports `utils/` for embedded-PG probes and `GetFreePort`. `litespaserver/` imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. All other packages are independent.
 
 ---
 
 ## Sub-Module Architecture & Directory Guides
 
 ### 1. [AppConfig Package](appconfig/doc.go)
-* **Responsibility**: Loads `app.default.json` plus an optional `app.<environment>.json` overlay from an `fs.FS`, applies `${name}` substitution before decoding, merges recursively, and resolves dot-path scalar/list values. Resolvers: `ENV`, `GCPSECRET`, and `GCPSECRETJSON`; GCP Secret Manager is optional, lazily initialized, and closed by the caller.
+* **Responsibility**: Loads base and environment JSON from an `fs.FS`, with `${name}` substitution before decoding and recursive merge. Resolves dot-path scalar and list values. Supports `ENV`, `GCPSECRET`, and `GCPSECRETJSON`. GCP Secret Manager is optional and lazy. The caller closes it.
 * **Path**: `appconfig/`
 
 ### 2. [Email Package](email/AGENTS.md)

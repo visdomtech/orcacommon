@@ -70,6 +70,49 @@ func TestParseGCPReference(t *testing.T) {
 	}
 }
 
+func TestValidateGCPProjectID(t *testing.T) {
+	valid := []string{
+		"project",
+		"visdomapp-1",
+		"abc123",
+		"abc-123",
+		strings.Repeat("a", gcpProjectIDMaxLen),
+	}
+	for _, projectID := range valid {
+		t.Run("valid "+projectID, func(t *testing.T) {
+			if err := validateGCPProjectID(projectID); err != nil {
+				t.Fatalf("validateGCPProjectID(%q) error = %v", projectID, err)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name      string
+		projectID string
+		fragment  string
+	}{
+		{name: "empty", projectID: "", fragment: "required"},
+		{name: "too short", projectID: "short", fragment: "6 to 30"},
+		{name: "too long", projectID: strings.Repeat("a", gcpProjectIDMaxLen+1), fragment: "6 to 30"},
+		{name: "uppercase", projectID: "Project", fragment: "lowercase letter"},
+		{name: "leading digit", projectID: "1project", fragment: "lowercase letter"},
+		{name: "trailing hyphen", projectID: "project-", fragment: "end with a letter or digit"},
+		{name: "space", projectID: "pro ject", fragment: "lowercase letters"},
+		{name: "slash", projectID: "pro/ject", fragment: "lowercase letters"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateGCPProjectID(tc.projectID)
+			if err == nil {
+				t.Fatalf("validateGCPProjectID(%q) error = nil, want error", tc.projectID)
+			}
+			if !strings.Contains(err.Error(), tc.fragment) {
+				t.Fatalf("validateGCPProjectID(%q) error = %q, want fragment %q", tc.projectID, err, tc.fragment)
+			}
+		})
+	}
+}
+
 func TestJSONSecretField(t *testing.T) {
 	resource := "projects/p/secrets/s/versions/1"
 	payload := []byte(`{"text":"value","number":1.2500,"yes":true,"null":null,"object":{"a":"b"},"array":["a"]}`)
@@ -117,13 +160,14 @@ func TestJSONSecretField(t *testing.T) {
 	}
 
 	malformed := []struct {
-		name     string
-		payload  []byte
-		fragment string
+		name    string
+		payload []byte
+		leak    string
 	}{
-		{name: "non-object root", payload: []byte(`["secret-value"]`), fragment: "root value must be a JSON object"},
-		{name: "trailing value", payload: []byte(`{"text":"secret-value"} {"x":1}`), fragment: "trailing JSON value"},
-		{name: "broken JSON", payload: []byte(`{"text":"secret-value"`), fragment: "decode JSON"},
+		{name: "non-object root", payload: []byte(`["secret-value"]`), leak: "secret-value"},
+		{name: "trailing value", payload: []byte(`{"text":"secret-value"} {"x":1}`), leak: "secret-value"},
+		{name: "broken JSON", payload: []byte(`{"text":"secret-value"`), leak: "secret-value"},
+		{name: "bare text", payload: []byte(`zzzz-secret-value`), leak: "zzzz"},
 	}
 	for _, tc := range malformed {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,10 +175,13 @@ func TestJSONSecretField(t *testing.T) {
 			if err == nil {
 				t.Fatalf("jsonSecretField() error = nil, want error")
 			}
-			if !strings.Contains(err.Error(), tc.fragment) {
-				t.Fatalf("jsonSecretField() error = %q, want fragment %q", err, tc.fragment)
+			if !errors.Is(err, ErrType) {
+				t.Fatalf("jsonSecretField() error = %v, want errors.Is(_, ErrType)", err)
 			}
-			if strings.Contains(err.Error(), "secret-value") {
+			if !strings.Contains(err.Error(), "invalid JSON") {
+				t.Fatalf("jsonSecretField() error = %q, want invalid JSON context", err)
+			}
+			if strings.Contains(err.Error(), tc.leak) {
 				t.Fatalf("jsonSecretField() error leaked payload: %q", err)
 			}
 		})

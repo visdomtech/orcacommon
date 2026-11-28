@@ -18,17 +18,51 @@ var (
 	versionPattern  = regexp.MustCompile(`^(latest|[vV]?[1-9][0-9]*)$`)
 )
 
+const (
+	gcpProjectIDMinLen = 6
+	gcpProjectIDMaxLen = 30
+)
+
 // newSecretManagerClient lazily creates the shared Secret Manager client.
 // It is called only after GCP resolution is enabled and requested.
 func (c *Config) newSecretManagerClient(ctx context.Context) (*secretmanager.Client, error) {
-	if c.gcpProjectID == "" {
-		return nil, errors.New("appconfig: GCPProjectID is required to resolve GCP secret references")
+	if err := validateGCPProjectID(c.gcpProjectID); err != nil {
+		return nil, err
 	}
 	client, err := secretmanager.NewClient(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("appconfig: create Secret Manager client: %w", err)
 	}
 	return client, nil
+}
+
+// validateGCPProjectID checks the shape of a Google Cloud project ID before
+// it is used in a Secret Manager resource name.
+func validateGCPProjectID(projectID string) error {
+	if projectID == "" {
+		return errors.New("appconfig: GCPProjectID is required to resolve GCP secret references")
+	}
+	if len(projectID) < gcpProjectIDMinLen || len(projectID) > gcpProjectIDMaxLen {
+		return fmt.Errorf("appconfig: invalid GCPProjectID %q: want 6 to 30 characters", projectID)
+	}
+	if projectID[0] < 'a' || projectID[0] > 'z' {
+		return fmt.Errorf("appconfig: invalid GCPProjectID %q: must start with a lowercase letter", projectID)
+	}
+	for i := 0; i < len(projectID); i++ {
+		char := projectID[i]
+		isLower := char >= 'a' && char <= 'z'
+		isDigit := char >= '0' && char <= '9'
+		if !isLower && !isDigit && char != '-' {
+			return fmt.Errorf("appconfig: invalid GCPProjectID %q: want lowercase letters, digits, or hyphens", projectID)
+		}
+	}
+	last := projectID[len(projectID)-1]
+	isLower := last >= 'a' && last <= 'z'
+	isDigit := last >= '0' && last <= '9'
+	if !isLower && !isDigit {
+		return fmt.Errorf("appconfig: invalid GCPProjectID %q: must end with a letter or digit", projectID)
+	}
+	return nil
 }
 
 // resolveGCP resolves GCPSECRET and GCPSECRETJSON references through Secret
@@ -38,8 +72,8 @@ func (c *Config) resolveGCP(ctx context.Context, kind resolverKind, reference, r
 	if c.disableGCPSecrets {
 		return raw, nil
 	}
-	if c.gcpProjectID == "" {
-		return "", errors.New("appconfig: GCPProjectID is required to resolve GCP secret references")
+	if err := validateGCPProjectID(c.gcpProjectID); err != nil {
+		return "", err
 	}
 
 	secretID, version, field, err := parseGCPReference(kind, reference)
@@ -128,7 +162,7 @@ func validateJSONField(field string) error {
 func jsonSecretField(payload []byte, field, resource string) (string, error) {
 	object, err := decodeObject(payload, "secret "+resource)
 	if err != nil {
-		return "", fmt.Errorf("appconfig: %w", err)
+		return "", fmt.Errorf("%w: secret %s has invalid JSON", ErrType, resource)
 	}
 
 	value, ok := object[field]

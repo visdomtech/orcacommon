@@ -77,6 +77,11 @@ func Load(fsys fs.FS, opts Options) (*Config, error) {
 			return nil, err
 		}
 	}
+	if opts.GCPProjectID != "" && !opts.DisableGCPSecrets {
+		if err := validateGCPProjectID(opts.GCPProjectID); err != nil {
+			return nil, err
+		}
+	}
 
 	base, err := loadFile(fsys, "app.default.json", opts.Substitutions)
 	if err != nil {
@@ -143,16 +148,17 @@ func validateEnvironment(environment string) error {
 }
 
 // Close releases resources owned by the Config. It is idempotent; later
-// lookups return ErrClosed.
+// lookups return ErrClosed. If a client close fails, Close returns the error
+// and leaves the Config open so the caller can retry.
 func (c *Config) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return nil
 	}
-	c.closed = true
 
 	if c.secretClient == nil || !c.secretClient.Loaded() {
+		c.closed = true
 		return nil
 	}
 	client, err := c.secretClient.Get(context.Background())
@@ -162,5 +168,6 @@ func (c *Config) Close() error {
 	if err := client.Close(); err != nil {
 		return fmt.Errorf("appconfig: close Secret Manager client: %w", err)
 	}
+	c.closed = true
 	return nil
 }

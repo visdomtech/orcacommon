@@ -11,7 +11,8 @@ import (
 // substituteParams replaces ${name} references in raw JSON source with the
 // supplied parameter values. Values are inserted verbatim, so callers must
 // provide text that is valid JSON for the position where the reference
-// appears. Substitution is not recursive.
+// appears. Substitution is not recursive. Use $${name} for a literal
+// ${name}; one leading dollar sign is removed.
 func substituteParams(source, filename string, params map[string]string) (string, error) {
 	if !strings.Contains(source, "${") {
 		return source, nil
@@ -26,6 +27,18 @@ func substituteParams(source, filename string, params map[string]string) (string
 		if start < 0 {
 			b.WriteString(rest)
 			return b.String(), nil
+		}
+		if start > 0 && rest[start-1] == '$' {
+			b.WriteString(rest[:start-1])
+			b.WriteString("${")
+			rest = rest[start+len("${"):]
+			end := strings.IndexByte(rest, '}')
+			if end < 0 {
+				return "", fmt.Errorf("%s: malformed substitution: unterminated escaped ${ reference", filename)
+			}
+			b.WriteString(rest[:end+1])
+			rest = rest[end+1:]
+			continue
 		}
 		b.WriteString(rest[:start])
 

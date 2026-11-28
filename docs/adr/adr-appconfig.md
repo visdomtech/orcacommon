@@ -78,6 +78,9 @@ behavior causes frequent misconfiguration.
 **Trade-off:** Callers must supply valid JSON text for each insertion point.
 The package documentation states this rule.
 
+**Escape:** `$${name}` produces a literal `${name}`. One leading dollar sign
+is removed. An escaped reference does not need a parameter.
+
 #### 4. Private immutable tree and sentinel errors
 
 **Decision:** Decode into a private `map[string]any` with `json.Number`. Merge
@@ -118,10 +121,14 @@ client plus per-lookup fetch gives rotation visibility and bounded state.
 reads usually happen at startup or on low-frequency paths. Callers that need
 payload caching should cache at their layer.
 
+**Lifecycle:** Lookups hold a read lock while they resolve. Set a context
+deadline. Close waits for active lookups. Do not call Close on a request path.
+Close is idempotent. A failed close leaves the Config open for retry.
+
 #### 7. Secret version normalization
 
 **Decision:** Accept `latest` or a positive version number. Accept the `v1`
-form from existing dfconfig files. Normalize `v1` to `1`.
+or `V1` form from existing dfconfig files. Normalize it to `1`.
 
 **Rationale:** Secret Manager resource names use numeric versions. Existing
 Java configuration commonly writes `v1`. Rejection would break migration for
@@ -133,14 +140,18 @@ shadow a real value.
 
 ### Dependency Choice
 
-`cloud.google.com/go/secretmanager v1.24.0` is the only new direct dependency.
+`cloud.google.com/go/secretmanager v1.24.0` is the only new module dependency.
 It is the official generated client for Secret Manager. It uses the same
 credential chain as the existing `cloudsqlconn` dependency. The chain reads
 `GOOGLE_APPLICATION_CREDENTIALS` or ADC. `go mod tidy` also raised several
 indirect modules to versions required by the SDK module graph. These modules
 include `google.golang.org/api`, `google.golang.org/grpc`,
 `cloud.google.com/go/auth`, `go.opentelemetry.io/otel`, and `golang.org/x/*`.
-No other direct dependency was added. No custom HTTP client was written.
+The SDK requires `cloud.google.com/go/auth` at the pseudo-version
+`v0.24.1-0.20261001053825-dbc26066f70a`; track its tagged release. `go mod tidy`
+also promoted `github.com/jackc/puddle/v2` from indirect to direct because
+`postgres/resources_test.go` imports it. That change is unrelated to appconfig.
+No custom HTTP client was written.
 
 ### Behavior Differences from Java dfconfig
 
@@ -157,10 +168,10 @@ No other direct dependency was added. No custom HTTP client was written.
 | GCP disabled | Raw value | Raw value, and no client is created |
 | Secret client lifetime | New client per resolution, closed per call | One lazy client per `Config`, closed by `Close` |
 | Secret payload caching | None | None, only the client is cached |
-| Secret version syntax | Passed through as written | Accepts `latest`, numeric, and `v1`. Normalizes `v1` to `1`. |
+| Secret version syntax | Passed through as written | Accepts `latest`, numeric, and `v1`/`V1`. Normalizes the letter form to 1. |
 | Resource location | Classpath `/config/<prefix><name>.json` | `fs.FS` root, fixed `app.` prefix, `fs.Sub` for subdirectories |
 | Logging | Logs the active file and final merged config | No logs of configuration or resolved values |
-| Cleanup | No public lifecycle | `Close` is explicit and idempotent |
+| Cleanup | No public lifecycle | `Close` is explicit and idempotent. A failed close can be retried. |
 
 ### Rejected Alternatives
 
@@ -199,7 +210,16 @@ No other direct dependency was added. No custom HTTP client was written.
 
 ## Verification
 
-Iteration evidence lives in `docs/as-goals/appconfig/1/`. `verification.md`
-records build, race, filesystem, disabled-GCP, and live GCP runs. `review.md`
-records code and security review. `evidence-manifest.md` maps each gate to
-artifacts.
+Run these commands from the repository root:
+
+```sh
+GOWORK=off go build ./...
+GOWORK=off go vet ./...
+GOWORK=off go test -race -count=1 ./...
+GOWORK=off go mod tidy -diff
+GOWORK=off go vet -tags=integration ./...
+```
+
+Manual smoke runs covered three areas: filesystem loads, disabled-GCP behavior,
+and a live Secret Manager project. The live run used test secrets and did not
+record payloads. Docker was not available for TestContainers integration tests.

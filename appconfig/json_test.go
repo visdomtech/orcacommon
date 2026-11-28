@@ -44,6 +44,29 @@ func TestSubstituteParams(t *testing.T) {
 			want:   `${INNER}`,
 		},
 		{
+			name:   "escaped reference",
+			source: `$${NAME}`,
+			params: map[string]string{"NAME": "prod"},
+			want:   `${NAME}`,
+		},
+		{
+			name:   "escaped and live references",
+			source: `$${NAME}-${NAME}`,
+			params: map[string]string{"NAME": "prod"},
+			want:   `${NAME}-prod`,
+		},
+		{
+			name:   "escaped reference does not require parameter",
+			source: `$${MISSING}`,
+			params: nil,
+			want:   `${MISSING}`,
+		},
+		{
+			name:    "unterminated escaped reference",
+			source:  `$${MISSING`,
+			wantErr: []string{"config.json", "unterminated escaped"},
+		},
+		{
 			name:    "undefined parameter",
 			source:  `{"env":"${MISSING}"}`,
 			params:  map[string]string{"ENV": "prod"},

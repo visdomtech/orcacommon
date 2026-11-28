@@ -38,7 +38,9 @@
 // Load replaces each reference with the value from [Options].Substitutions.
 // Load inserts the value as raw text. The value must be valid JSON for its
 // position. Use a quoted string inside a string value. Use a bare number after
-// a colon. Substitution does not repeat on inserted values.
+// a colon. Substitution does not repeat on inserted values. Use `$${name}` for
+// a literal `${name}`. Load removes one leading dollar sign. An escaped
+// reference does not need a parameter.
 //
 // Load fails on these errors:
 //   - an undefined parameter
@@ -85,8 +87,8 @@
 // ENV reads the variable at lookup time. An unset variable reports
 // [ErrNotFound]. A variable with an empty value returns "".
 //
-// GCP secret versions accept latest or a positive number. The v1 form in
-// existing dfconfig files is accepted and normalized to 1. GCPSECRETJSON
+// GCP secret versions accept latest or a positive number. The `v1` or `V1`
+// form in existing dfconfig files is accepted and normalized to 1. GCPSECRETJSON
 // returns only a string, number, or boolean field. Other shapes report
 // [ErrNotFound], [ErrNull], or [ErrType]. Malformed references fail with a
 // descriptive error.
@@ -97,19 +99,22 @@
 // # GCP Secret Manager
 //
 // [Options].GCPProjectID is required only when enabled GCP resolution first
-// needs a client. The client starts lazily and serves the whole Config
-// lifetime. `lazy.Lazy` guards startup. Concurrent first lookups share one
-// startup attempt. Every lookup calls Secret Manager with the caller's
-// context. Payloads are not cached. A rotated secret is visible on the next
-// lookup. A failed client startup retries on the next lookup, as `lazy.Lazy`
-// describes.
+// needs a client. Load validates a non-empty project ID when GCP is enabled.
+// The ID must be 6 to 30 characters. It must start with a lowercase letter.
+// It can contain lowercase letters, digits, and hyphens. The client starts
+// lazily and serves the whole Config lifetime. `lazy.Lazy` guards startup.
+// Concurrent first lookups share one startup attempt. Every lookup calls
+// Secret Manager with the caller's context. Payloads are not cached. A rotated
+// secret is visible on the next lookup. A failed client startup retries on the
+// next lookup, as `lazy.Lazy` describes.
 //
 // `lazy.Lazy` uses the first caller's context for startup. Pass a context with
 // enough lifetime for the first lookup. Do not pass a context that is
 // cancelled immediately.
 //
 // Close is idempotent. It waits for active lookups. It closes only a client
-// that already exists. Later lookups return [ErrClosed].
+// that already exists. Later lookups return [ErrClosed]. If a close fails, the
+// Config stays open. The caller can retry Close.
 //
 // # Concurrency and logs
 //
@@ -117,6 +122,9 @@
 // merged configuration or resolved values. Errors may name configuration
 // paths, secret ids, versions, and resource names. Errors never contain
 // payloads.
+//
+// Lookup holds a read lock while it resolves. Set a deadline on the lookup
+// context. Close waits for active lookups. Do not call Close on a request path.
 //
 // # Differences from Java dfconfig
 //

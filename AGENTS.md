@@ -20,7 +20,7 @@ orcacommon/
 └── utils/              Struct↔map conversion, network helpers, embedded PG probes, slog handler
 ```
 
-All packages are stateless libraries for downstream services. `postgres.init()` is the only process-level side effect. It registers a SIGTERM/SIGINT handler for graceful pool and embedded-PG shutdown.
+Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres.init()` is the only process-level side effect. It registers a SIGTERM/SIGINT handler for graceful pool and embedded-PG shutdown.
 
 > **Internal dependencies:** `postgres/` imports `utils/` for embedded-PG probes and `GetFreePort`. `litespaserver/` imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. All other packages are independent.
 

@@ -1,0 +1,130 @@
+// Package appconfig loads layered JSON configuration for Visdom/Orca
+// services. See doc.go for the full usage contract.
+package appconfig
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+// Options configures Load.
+type Options struct {
+	// Environment selects the optional app.<Environment>.json overlay.
+	// Leave it empty to load only app.default.json.
+	Environment string
+
+	// Substitutions supplies values for ${name} references found in every
+	// JSON source. Each value is inserted verbatim and must be valid JSON
+	// text for the position where the reference appears.
+	Substitutions map[string]string
+}
+
+// Sentinel errors returned by Config lookups. Use errors.Is to classify them.
+var (
+	// ErrNotFound reports a missing configuration path, an unset ENV
+	// variable, or a missing field in a JSON secret.
+	ErrNotFound = errors.New("appconfig: not found")
+	// ErrNull reports a path that resolves to a JSON null value.
+	ErrNull = errors.New("appconfig: null value")
+	// ErrType reports a value that cannot be converted to the requested shape.
+	ErrType = errors.New("appconfig: unexpected value type")
+	// ErrClosed reports a lookup on a closed Config.
+	ErrClosed = errors.New("appconfig: config is closed")
+)
+
+// Config is a loaded, immutable configuration tree.
+//
+// A Config must not be copied after first use. Callers own the lifecycle and
+// must call Close when finished.
+type Config struct {
+	root map[string]any
+
+	mu     sync.RWMutex
+	closed bool
+}
+
+// Load reads app.default.json from fsys and, when opts.Environment is
+// non-empty, merges app.<Environment>.json over it.
+//
+// Substitution is applied to each file before JSON decoding. Loading performs
+// no environment or secret resolution; that happens in Lookup and LookupList.
+func Load(fsys fs.FS, opts Options) (*Config, error) {
+	if fsys == nil {
+		return nil, errors.New("appconfig: nil filesystem")
+	}
+	if opts.Environment != "" {
+		if err := validateEnvironment(opts.Environment); err != nil {
+			return nil, err
+		}
+	}
+
+	base, err := loadFile(fsys, "app.default.json", opts.Substitutions)
+	if err != nil {
+		return nil, err
+	}
+
+	if opts.Environment != "" {
+		overlay, err := loadFile(fsys, "app."+opts.Environment+".json", opts.Substitutions)
+		if err != nil {
+			return nil, err
+		}
+		mergeInto(base, overlay)
+	}
+
+	return &Config{root: base}, nil
+}
+
+// loadFile reads, substitutes, and decodes one configuration source.
+func loadFile(fsys fs.FS, name string, params map[string]string) (map[string]any, error) {
+	data, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return nil, fmt.Errorf("appconfig: read %s: %w", name, err)
+	}
+
+	substituted, err := substituteParams(string(data), name, params)
+	if err != nil {
+		return nil, fmt.Errorf("appconfig: %w", err)
+	}
+
+	object, err := decodeObject([]byte(substituted), name)
+	if err != nil {
+		return nil, fmt.Errorf("appconfig: %w", err)
+	}
+	return object, nil
+}
+
+// validateEnvironment rejects environment names that cannot safely form the
+// single path element app.<environment>.json.
+func validateEnvironment(environment string) error {
+	if !utf8.ValidString(environment) {
+		return fmt.Errorf("appconfig: environment name is not valid UTF-8")
+	}
+	if strings.ContainsAny(environment, `/\`) {
+		return fmt.Errorf("appconfig: environment name %q must not contain path separators", environment)
+	}
+	if environment == "." || environment == ".." {
+		return fmt.Errorf("appconfig: environment name %q is not a valid path element", environment)
+	}
+	for _, r := range environment {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("appconfig: environment name %q contains control characters", environment)
+		}
+	}
+	if name := "app." + environment + ".json"; !fs.ValidPath(name) {
+		return fmt.Errorf("appconfig: environment name %q produces invalid file name %q", environment, name)
+	}
+	return nil
+}
+
+// Close releases resources owned by the Config. It is idempotent; later
+// lookups return ErrClosed.
+func (c *Config) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	return nil
+}

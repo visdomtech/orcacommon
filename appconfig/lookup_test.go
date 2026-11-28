@@ -167,7 +167,7 @@ func TestLookupList(t *testing.T) {
 	}{
 		{"numbers", "numbers", ErrType},
 		{"mixed", "mixed", ErrType},
-		{"null element", "nulls", ErrType},
+		{"null element", "nulls", ErrNull},
 		{"scalar", "scalar", ErrType},
 		{"null", "null", ErrNull},
 		{"missing", "missing", ErrNotFound},

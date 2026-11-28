@@ -55,6 +55,9 @@ func (c *Config) LookupList(ctx context.Context, path string) ([]string, error) 
 
 	resolved := make([]string, len(items))
 	for i, item := range items {
+		if item == nil {
+			return nil, fmt.Errorf("%w: %s[%d]", ErrNull, path, i)
+		}
 		text, ok := item.(string)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s[%d] is %s, want string", ErrType, path, i, jsonKind(item))

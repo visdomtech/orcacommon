@@ -140,12 +140,12 @@ shadow a real value.
 
 ### Dependency Choice
 
-`cloud.google.com/go/secretmanager v1.24.0` is the only new module dependency.
-It is the official generated client for Secret Manager. It uses the same
-credential chain as the existing `cloudsqlconn` dependency. The chain reads
-`GOOGLE_APPLICATION_CREDENTIALS` or ADC. `go mod tidy` also raised several
-indirect modules to versions required by the SDK module graph. These modules
-include `google.golang.org/api`, `google.golang.org/grpc`,
+`cloud.google.com/go/secretmanager v1.24.0` is the only new direct module
+dependency. It is the official generated client for Secret Manager. It uses the
+same credential chain as the existing `cloudsqlconn` dependency. The chain reads
+`GOOGLE_APPLICATION_CREDENTIALS` or ADC. `go mod tidy` also added or raised
+several indirect modules to versions required by the SDK module graph. These
+modules include `google.golang.org/api`, `google.golang.org/grpc`,
 `cloud.google.com/go/auth`, `go.opentelemetry.io/otel`, and `golang.org/x/*`.
 The SDK requires `cloud.google.com/go/auth` at the pseudo-version
 `v0.24.1-0.20261001053825-dbc26066f70a`; track its tagged release. `go mod tidy`

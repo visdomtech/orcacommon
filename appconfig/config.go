@@ -1,5 +1,3 @@
-// Package appconfig loads layered JSON configuration for Visdom/Orca
-// services. See doc.go for the full usage contract.
 package appconfig
 
 import (

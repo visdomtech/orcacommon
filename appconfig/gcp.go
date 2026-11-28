@@ -50,19 +50,20 @@ func validateGCPProjectID(projectID string) error {
 	}
 	for i := 0; i < len(projectID); i++ {
 		char := projectID[i]
-		isLower := char >= 'a' && char <= 'z'
-		isDigit := char >= '0' && char <= '9'
-		if !isLower && !isDigit && char != '-' {
+		if !isLowerAlphaNum(char) && char != '-' {
 			return fmt.Errorf("appconfig: invalid GCPProjectID %q: want lowercase letters, digits, or hyphens", projectID)
 		}
 	}
 	last := projectID[len(projectID)-1]
-	isLower := last >= 'a' && last <= 'z'
-	isDigit := last >= '0' && last <= '9'
-	if !isLower && !isDigit {
+	if !isLowerAlphaNum(last) {
 		return fmt.Errorf("appconfig: invalid GCPProjectID %q: must end with a letter or digit", projectID)
 	}
 	return nil
+}
+
+// isLowerAlphaNum reports whether char is a lowercase letter or digit.
+func isLowerAlphaNum(char byte) bool {
+	return char >= 'a' && char <= 'z' || char >= '0' && char <= '9'
 }
 
 // resolveGCP resolves GCPSECRET and GCPSECRETJSON references through Secret

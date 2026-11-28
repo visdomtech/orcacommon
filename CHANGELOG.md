@@ -6,6 +6,13 @@
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 
+## [0.14.0](https://github.com/visdomtech/orcacommon/compare/v0.13.0...v0.14.0) (2026-11-28)
+
+
+### Features
+
+* **appconfig:** add layered JSON config with ENV and Secret Manager resolvers ([#36](https://github.com/visdomtech/orcacommon/issues/36)) ([d3ad88a](https://github.com/visdomtech/orcacommon/commit/d3ad88aefb9180ca55867529d477b66e9e7912a7))
+
 ## [0.13.0](https://github.com/visdomtech/orcacommon/compare/v0.11.0...v0.13.0) (2026-11-08)
 
 

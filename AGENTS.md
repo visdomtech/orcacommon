@@ -1,6 +1,6 @@
 # OrcaCommon — Shared Go Library
 
-Shared Go library for Visdom/Orca services. Provides reusable infrastructure: PostgreSQL connection pooling and migrations (Atlas-based, with Cloud SQL and embedded Postgres support), CDN-hosted SPA serving with CSP nonce injection, transactional email via Mailgun, ephemeral token authentication for public API endpoints, and general-purpose utilities.
+Shared Go library for Visdom/Orca services. It provides layered JSON configuration, PostgreSQL connection pooling and migrations, CDN-hosted SPA serving, transactional email, ephemeral token authentication, and general utilities.
 
 **Module**: `github.com/visdomtech/orcacommon`
 **Go version**: 1.26.4
@@ -11,6 +11,7 @@ Shared Go library for Visdom/Orca services. Provides reusable infrastructure: Po
 
 ```
 orcacommon/
+├── appconfig/          Layered JSON configuration, substitution, ENV and Secret Manager resolvers
 ├── email/              Mailgun transactional email sender
 ├── ephemeralauth/      Short-lived JWT gating for public API endpoints
 ├── lazy/              Generic thread-safe lazy initializer (singleflight + atomic.Pointer)
@@ -19,35 +20,39 @@ orcacommon/
 └── utils/              Struct↔map conversion, network helpers, embedded PG probes, slog handler
 ```
 
-All packages are stateless libraries consumed by downstream services. The only process-level side effect is `postgres.init()`, which registers a SIGTERM/SIGINT handler for graceful pool and embedded-PG shutdown.
+Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres.init()` is the only process-level side effect. It registers a SIGTERM/SIGINT handler for graceful pool and embedded-PG shutdown.
 
-> **Internal dependencies:** `postgres/` imports `utils/` (for embedded-PG probes and `GetFreePort`). `litespaserver/` imports `ephemeralauth/` (when `PublicAuth` config is set). All other packages are independent.
+> **Internal dependencies:** `postgres/` imports `utils/` for embedded-PG probes and `GetFreePort`. `litespaserver/` imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. All other packages are independent.
 
 ---
 
 ## Sub-Module Architecture & Directory Guides
 
-### 1. [Email Package](email/AGENTS.md)
+### 1. [AppConfig Package](appconfig/doc.go)
+* **Responsibility**: Loads base and environment JSON from an `fs.FS`, with `${name}` substitution before decoding and recursive merge. Resolves dot-path scalar and list values. Supports `ENV`, `GCPSECRET`, and `GCPSECRETJSON`. GCP Secret Manager is optional and lazy. The caller closes it.
+* **Path**: `appconfig/`
+
+### 2. [Email Package](email/AGENTS.md)
 * **Responsibility**: Mailgun-backed transactional email sender. `Sender` interface for mock injection, `MailgunClient` with connection pooling, file attachments (≤ 10 MB), CC/BCC support.
 * **Path**: `email/`
 
-### 2. [Ephemeral Auth](ephemeralauth/AGENTS.md)
+### 3. [Ephemeral Auth](ephemeralauth/AGENTS.md)
 * **Responsibility**: Short-lived (≤180s) stateless JWT gating for public API endpoints. Guest session cookies, token issuance with bot verification (Turnstile), and stateless protection middleware — all gorilla/mux-compatible.
 * **Path**: `ephemeralauth/`
 
-### 3. [Lazy Initializer](lazy/)
+### 4. [Lazy Initializer](lazy/)
 * **Responsibility**: Generic thread-safe lazy initializer `Lazy[T any]`. Uses `atomic.Pointer` for lock-free reads after successful init and `singleflight.Group` to deduplicate concurrent initialization attempts. Failed inits retry automatically on next access.
 * **Path**: `lazy/`
 
-### 4. [Lite SPA Server](litespaserver/AGENTS.md)
+### 5. [Lite SPA Server](litespaserver/AGENTS.md)
 * **Responsibility**: Serves a CDN-hosted single-page app — resolves the live frontend version (locked via env, DB-backed, or embedded FS), proxies `index.html` + an allow-list of static files from the CDN, and injects a per-request CSP nonce. Optional `PublicAuth` integration auto-wires guest session middleware.
 * **Path**: `litespaserver/`
 
-### 5. [PostgreSQL Utilities](postgres/AGENTS.md)
+### 6. [PostgreSQL Utilities](postgres/AGENTS.md)
 * **Responsibility**: Connection pool management (`pgxpool`), Atlas-based migration runner with advisory locking and baseline support, Cloud SQL connector, embedded Postgres provisioning (`fergusstrange/embedded-postgres`), and TestContainer support.
 * **Path**: `postgres/`
 
-### 6. [Utility Functions](utils/AGENTS.md)
+### 7. [Utility Functions](utils/AGENTS.md)
 * **Responsibility**: Struct↔map conversion (JSON and reflection-based), network helpers (localhost detection, free port allocation, JSON response writer), embedded Postgres process probes (PID file, port liveness), and a split-level `slog.Handler`.
 * **Path**: `utils/`
 

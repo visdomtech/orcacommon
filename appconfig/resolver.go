@@ -54,14 +54,6 @@ func parseReference(raw string) (resolverKind, string) {
 	}
 }
 
-// resolveGCP resolves GCP Secret Manager references. Secret retrieval is
-// added with the Secret Manager integration; without it the raw value
-// passes through unchanged.
-func (c *Config) resolveGCP(ctx context.Context, kind resolverKind, reference, raw string) (string, error) {
-	_, _, _ = ctx, kind, reference
-	return raw, nil
-}
-
 // resolveEnv reads the named environment variable on every call. An unset
 // variable reports ErrNotFound; a set empty variable returns "".
 func resolveEnv(name string) (string, error) {

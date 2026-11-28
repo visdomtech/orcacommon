@@ -3,12 +3,17 @@
 package appconfig
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	secretmanager "cloud.google.com/go/secretmanager/apiv1"
+
+	"github.com/visdomtech/orcacommon/lazy"
 )
 
 // Options configures Load.
@@ -21,6 +26,15 @@ type Options struct {
 	// JSON source. Each value is inserted verbatim and must be valid JSON
 	// text for the position where the reference appears.
 	Substitutions map[string]string
+
+	// GCPProjectID is the Google Cloud project used to build Secret Manager
+	// resource names. It is required only when an enabled GCP resolver
+	// reference is looked up.
+	GCPProjectID string
+
+	// DisableGCPSecrets leaves GCP resolver references as raw strings and
+	// never creates a Secret Manager client.
+	DisableGCPSecrets bool
 }
 
 // Sentinel errors returned by Config lookups. Use errors.Is to classify them.
@@ -42,6 +56,10 @@ var (
 // must call Close when finished.
 type Config struct {
 	root map[string]any
+
+	gcpProjectID      string
+	disableGCPSecrets bool
+	secretClient      *lazy.Lazy[secretmanager.Client]
 
 	mu     sync.RWMutex
 	closed bool
@@ -75,7 +93,13 @@ func Load(fsys fs.FS, opts Options) (*Config, error) {
 		mergeInto(base, overlay)
 	}
 
-	return &Config{root: base}, nil
+	cfg := &Config{
+		root:              base,
+		gcpProjectID:      opts.GCPProjectID,
+		disableGCPSecrets: opts.DisableGCPSecrets,
+	}
+	cfg.secretClient = lazy.New(cfg.newSecretManagerClient)
+	return cfg, nil
 }
 
 // loadFile reads, substitutes, and decodes one configuration source.
@@ -125,6 +149,20 @@ func validateEnvironment(environment string) error {
 func (c *Config) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
 	c.closed = true
+
+	if c.secretClient == nil || !c.secretClient.Loaded() {
+		return nil
+	}
+	client, err := c.secretClient.Get(context.Background())
+	if err != nil {
+		return fmt.Errorf("appconfig: close Secret Manager client: %w", err)
+	}
+	if err := client.Close(); err != nil {
+		return fmt.Errorf("appconfig: close Secret Manager client: %w", err)
+	}
 	return nil
 }

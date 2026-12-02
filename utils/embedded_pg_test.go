@@ -458,3 +458,45 @@ func TestReuseEmbeddedPG(t *testing.T) {
 		}
 	})
 }
+
+func TestReapIfExited(t *testing.T) {
+	t.Run("reaps an exited child", func(t *testing.T) {
+		cmd := exec.Command("true")
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start child: %v", err)
+		}
+		pid := cmd.Process.Pid
+		// The child exits almost at once but stays a zombie until reaped.
+		deadline := time.Now().Add(5 * time.Second)
+		for !ReapIfExited(pid) {
+			if time.Now().After(deadline) {
+				t.Fatalf("pid %d was not reaped within 5s", pid)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if ReapIfExited(pid) {
+			t.Error("reaping the same pid twice reported true")
+		}
+	})
+
+	t.Run("does not block on a running child", func(t *testing.T) {
+		cmd := exec.Command("sleep", "5")
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start child: %v", err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		start := time.Now()
+		if ReapIfExited(cmd.Process.Pid) {
+			t.Error("running child reported as reaped")
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("ReapIfExited blocked for %v", d)
+		}
+	})
+
+	t.Run("false for a process that is not our child", func(t *testing.T) {
+		if ReapIfExited(1) {
+			t.Error("pid 1 reported as reaped")
+		}
+	})
+}

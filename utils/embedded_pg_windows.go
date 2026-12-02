@@ -59,3 +59,8 @@ func KillEmbeddedPG(pid int) error {
 func IsProcessAlive(pid int) bool {
 	return false
 }
+
+// ReapIfExited is a no-op on Windows, which has no zombie processes to reap.
+func ReapIfExited(_ int) bool {
+	return false
+}

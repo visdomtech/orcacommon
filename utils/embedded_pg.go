@@ -221,7 +221,7 @@ func KillEmbeddedPG(pid int) error {
 		// When we are NOT the parent (e.g., process re-parented to init),
 		// Wait4 returns ECHILD and wpid == 0 — the loop relies on
 		// IsProcessAlive instead.
-		if wpid, _ := syscall.Wait4(pid, nil, syscall.WNOHANG, nil); wpid == pid {
+		if ReapIfExited(pid) {
 			return nil
 		}
 		time.Sleep(delay)
@@ -325,4 +325,13 @@ func isZombieProcess(pid int) bool {
 	}
 	// State is the first character after ") "
 	return s[closeParen+2] == 'Z'
+}
+
+// ReapIfExited reaps pid if it is an exited child of this process (a zombie)
+// and reports whether it did. It never blocks. When pid is not our child,
+// Wait4 returns ECHILD and this reports false; callers then rely on
+// IsProcessAlive or the PID file.
+func ReapIfExited(pid int) bool {
+	wpid, _ := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+	return wpid == pid
 }

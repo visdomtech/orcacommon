@@ -440,10 +440,10 @@ func stopWithForceKill(key string, inst embeddedInstance) {
 			}
 			// Attempt non-blocking waitpid to reap zombie processes.
 			// Signal(0) returns nil for zombies (exited but not reaped),
-			// so IsProcessAlive may report them as alive. Wait4 with WNOHANG
-			// reaps the zombie if we are the parent process.
+			// so IsProcessAlive may report them as alive. ReapIfExited
+			// reaps the zombie if we are the parent process (no-op on Windows).
 			if !processConfirmedDead && inst.pid > 0 {
-				if wpid, _ := syscall.Wait4(inst.pid, nil, syscall.WNOHANG, nil); wpid == inst.pid {
+				if utils.ReapIfExited(inst.pid) {
 					slog.Info("embedded Postgres stopped (reaped zombie)", "key", key, "elapsed", time.Since(start))
 					processConfirmedDead = true
 				}

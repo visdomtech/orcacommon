@@ -2,6 +2,8 @@ on:
   push:
     branches:
       - main
+  # Manual re-run for when a push event is dropped (e.g. a GitHub Actions outage).
+  workflow_dispatch:
 
 permissions:
   contents: write

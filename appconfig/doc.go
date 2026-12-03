@@ -65,7 +65,8 @@
 // with the same rules. It returns a new slice.
 //
 // Lookup errors are sentinels:
-//   - [ErrNotFound] for a missing path or an unset environment variable
+//   - [ErrNotFound] for a missing path or an unset environment variable with
+//     no fallback
 //   - [ErrNull] for a null value
 //   - [ErrType] for an unusable shape
 //   - [ErrClosed] after Close

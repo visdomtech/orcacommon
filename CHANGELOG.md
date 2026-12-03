@@ -6,6 +6,13 @@
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 
+## [0.14.1](https://github.com/visdomtech/orcacommon/compare/v0.14.0...v0.14.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **postgres:** build on Windows again by moving waitpid into utils ([#38](https://github.com/visdomtech/orcacommon/issues/38)) ([028d2d2](https://github.com/visdomtech/orcacommon/commit/028d2d25797265b1151057f065f608747320f705))
+
 ## [0.14.0](https://github.com/visdomtech/orcacommon/compare/v0.13.0...v0.14.0) (2026-11-28)
 
 

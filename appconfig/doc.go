@@ -88,9 +88,9 @@
 //
 // ENV reads the variable at lookup time. A variable with an empty value returns
 // "". An unset variable reports [ErrNotFound], or returns the fallback when the
-// reference has one. The fallback is literal text and can contain more "="
-// characters. Lookup trims spaces around the fallback. Only ENV references
-// accept a fallback.
+// reference has one. The fallback is plain text, can be empty, and can contain
+// more "=" characters. Lookup trims spaces around the fallback. Only ENV
+// references accept a fallback.
 //
 // Use a fallback only for non-sensitive settings, such as ports, timeouts, and
 // feature flags. A fallback that looks like a real value can hide a broken

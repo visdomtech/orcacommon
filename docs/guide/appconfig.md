@@ -314,6 +314,7 @@ lookup:
 | Stored value | Resolves to |
 |---|---|
 | `ENV:DB_HOST` | The current value of `DB_HOST`. |
+| `ENV:LOG_LEVEL=info` | The current value of `LOG_LEVEL`, or `info` when `LOG_LEVEL` is unset. |
 | `GCPSECRET:db-password/latest` | The full payload of the secret version. |
 | `GCPSECRETJSON:service-account/2/client_email` | One top-level scalar field from the JSON payload. |
 | `https://example.com` | The stored string, unchanged. |
@@ -329,6 +330,17 @@ resolved again.
 `ENV:NAME` reads the variable at lookup time. An unset variable reports
 `ErrNotFound`; a variable set to an empty value returns `""`. Variable names
 must be non-empty and must not contain whitespace.
+
+`ENV:NAME=fallback` returns the fallback text when the variable is unset. A
+set variable wins, even when it is set to an empty value. The fallback is
+literal text and can contain more `=` characters, such as a connection string.
+Spaces around the fallback are trimmed. Only `ENV` references accept a
+fallback.
+
+Use a fallback only for non-sensitive settings, such as ports, timeouts, and
+feature flags. A fallback that looks like a real value can hide a broken
+deployment. Do not give credentials, connection strings, or endpoints a
+fallback.
 
 ### `GCPSECRET` and `GCPSECRETJSON`
 

@@ -106,6 +106,24 @@ need.
 **Trade-off:** A fourth resolver requires a package change. This is acceptable
 while the set stays small.
 
+**ENV fallback:** An ENV reference accepts a literal fallback in the form
+`ENV:NAME=fallback`. The fallback applies only when the variable is unset. A
+set variable wins, even when it is set to an empty value. The parse splits at
+the first `=`, so the fallback can contain more `=` characters. Only ENV
+references accept this form. A `=` in a GCP reference stays in the path and
+fails validation.
+
+**Rationale:** A variable is absent in some deployments, yet a fixed reference
+must still fail when no value exists. A fallback lets the config file state a
+safe default at the value site. The form adds no second optional marker and no
+global mode switch. The set-empty rule keeps the `os.LookupEnv` distinction
+between an unset variable and an empty value.
+
+**Trade-off:** A fallback that looks real can hide a missing variable in
+production. The package docs restrict fallbacks to non-sensitive settings.
+The fallback is text. A caller that needs a typed default still validates the
+result.
+
 #### 6. GCP Secret Manager: official SDK, lazy reuse, per-lookup fetch
 
 **Decision:** Add `cloud.google.com/go/secretmanager`. Reuse `lazy.Lazy` to
@@ -165,6 +183,7 @@ No custom HTTP client was written.
 | Number representation | Jackson numeric types | `json.Number` keeps the literal |
 | List lookup | Casts to `List<String>` | Requires string elements, resolves each, returns a new slice |
 | Unknown prefix | Raw value | Raw value |
+| ENV fallback | None | `ENV:NAME=fallback` returns the fallback only when the variable is unset. A set empty value wins. |
 | GCP disabled | Raw value | Raw value, and no client is created |
 | Secret client lifetime | New client per resolution, closed per call | One lazy client per `Config`, closed by `Close` |
 | Secret payload caching | None | None, only the client is cached |
@@ -182,6 +201,10 @@ No custom HTTP client was written.
 - **Substitute only decoded string values:** The frozen gate requires
   substitution before decoding.
 - **Public resolver registry:** Unnecessary for three built-ins.
+- **An `ENV?:NAME` optional marker:** A second syntax for the same axis.
+  The `=fallback` suffix already marks an optional value.
+- **A global default-to-empty option:** The same config file would mean
+  different things per deployment. A blank credential would pass unnoticed.
 - **New client per secret lookup:** Avoidable connection and credential
   overhead.
 - **Split GCP into a separate public subpackage:** Extra wiring and a public

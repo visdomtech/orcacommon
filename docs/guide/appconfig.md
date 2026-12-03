@@ -292,7 +292,7 @@ Use `errors.Is`; lookup errors wrap the sentinel with path and context.
 ```go
 switch {
 case errors.Is(err, appconfig.ErrNotFound):
-    // Missing path, unset ENV variable, or empty path/segment.
+    // Missing path, unset ENV variable with no fallback, or empty path/segment.
 case errors.Is(err, appconfig.ErrNull):
     // The path or list element is JSON null.
 case errors.Is(err, appconfig.ErrType):
@@ -314,6 +314,7 @@ lookup:
 | Stored value | Resolves to |
 |---|---|
 | `ENV:DB_HOST` | The current value of `DB_HOST`. |
+| `ENV:LOG_LEVEL=info` | The current value of `LOG_LEVEL`, or `info` when `LOG_LEVEL` is unset. |
 | `GCPSECRET:db-password/latest` | The full payload of the secret version. |
 | `GCPSECRETJSON:service-account/2/client_email` | One top-level scalar field from the JSON payload. |
 | `https://example.com` | The stored string, unchanged. |
@@ -329,6 +330,20 @@ resolved again.
 `ENV:NAME` reads the variable at lookup time. An unset variable reports
 `ErrNotFound`; a variable set to an empty value returns `""`. Variable names
 must be non-empty and must not contain whitespace.
+
+`ENV:NAME=fallback` returns the fallback text when the variable is unset. A
+set variable wins, even when it is set to an empty value. The fallback is
+plain text and can contain more `=` characters, such as `--mode=fast`.
+Spaces around the fallback are trimmed. An empty fallback, `ENV:NAME=`, is
+valid and returns `""`. Only `ENV` references accept a fallback.
+
+Substitution applies to the whole file before decoding. A `${name}` reference
+inside a fallback resolves at load, or fails when the parameter is missing.
+
+Use a fallback only for non-sensitive settings, such as ports, timeouts, and
+feature flags. A fallback that looks like a real value can hide a broken
+deployment. Do not give credentials, connection strings, or endpoints a
+fallback.
 
 ### `GCPSECRET` and `GCPSECRETJSON`
 

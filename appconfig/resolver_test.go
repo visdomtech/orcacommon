@@ -21,7 +21,7 @@ func TestParseReference(t *testing.T) {
 		{raw: "ENV:PORT=8080", want: reference{kind: resolverEnv, path: "PORT", fallback: "8080", hasFallback: true}},
 		{raw: "ENV:PORT=", want: reference{kind: resolverEnv, path: "PORT", hasFallback: true}},
 		{raw: "ENV:TIMEOUT=30s ", want: reference{kind: resolverEnv, path: "TIMEOUT", fallback: "30s", hasFallback: true}},
-		{raw: "ENV:DSN=postgres://u:p@h/db?sslmode=disable", want: reference{kind: resolverEnv, path: "DSN", fallback: "postgres://u:p@h/db?sslmode=disable", hasFallback: true}},
+		{raw: "ENV:FLAGS=--level=debug", want: reference{kind: resolverEnv, path: "FLAGS", fallback: "--level=debug", hasFallback: true}},
 		{raw: "ENV:A:B", want: reference{kind: resolverEnv, path: "A:B"}},
 		{raw: "ENV:A:B=3", want: reference{kind: resolverEnv, path: "A:B", fallback: "3", hasFallback: true}},
 		{raw: "GCPSECRET:my-secret/v1", want: reference{kind: resolverGCPSecret, path: "my-secret/v1"}},

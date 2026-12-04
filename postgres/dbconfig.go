@@ -22,6 +22,12 @@ type DBConfig struct {
 	// in "public" is not carried over.
 	MigrationSchema     string
 	DatabaseURLTemplate string
+	// RebaselineLastMigration, when non-empty, enables the rebaseline
+	// operation. It specifies the version of the last applied migration
+	// that must match the latest revision in the history table and the
+	// single migration file in the directory. An empty value (the default)
+	// preserves all current migration behavior.
+	RebaselineLastMigration string
 }
 
 // ResolveURL expands the DatabaseURLTemplate placeholders using the struct's own credential fields.
@@ -57,6 +63,7 @@ func (d DBConfig) LogValue() slog.Value {
 		slog.String("name", d.Name),
 		slog.String("cloud_sql_instance", d.CloudSQLInstance),
 		slog.String("migration_schema", d.MigrationSchema),
+		slog.String("rebaseline_last_migration", d.RebaselineLastMigration),
 		slog.String("url_template", d.DatabaseURLTemplate),
 	)
 }

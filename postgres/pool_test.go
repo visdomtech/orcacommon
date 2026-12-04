@@ -9,10 +9,10 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
-	"github.com/caarlos0/env/v11"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -200,14 +200,39 @@ func TestConnect_Embedded_AutoDataPath(t *testing.T) {
 	}
 }
 
-// loadTestDBConfig parses DB_-prefixed env vars into a DBConfig for tests.
+// loadTestDBConfig reads DB_-prefixed env vars into a DBConfig for tests.
 func loadTestDBConfig(t *testing.T) DBConfig {
 	t.Helper()
-	var dbcfg DBConfig
-	if err := env.ParseWithOptions(&dbcfg, env.Options{Prefix: "DB_"}); err != nil {
-		t.Fatalf("parse DB config: %v", err)
+	return DBConfig{
+		Host:                testEnv("DB_HOST", "localhost"),
+		Port:                testEnvPort(t),
+		User:                os.Getenv("DB_USER"),
+		Password:            os.Getenv("DB_PASSWORD"),
+		Name:                os.Getenv("DB_NAME"),
+		CloudSQLInstance:    os.Getenv("DB_CLOUD_SQL_INSTANCE"),
+		MigrationSchema:     testEnv("DB_MIGRATION_SCHEMA", "public"),
+		DatabaseURLTemplate: testEnv("DB_URL_TEMPLATE", "postgres:tc://[username]:[password]@[host]:[port]/[database_name]"),
 	}
-	return dbcfg
+}
+
+func testEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func testEnvPort(t *testing.T) int {
+	t.Helper()
+	v := os.Getenv("DB_PORT")
+	if v == "" {
+		return 5432
+	}
+	port, err := strconv.Atoi(v)
+	if err != nil {
+		t.Fatalf("parse DB_PORT: %v", err)
+	}
+	return port
 }
 
 func TestOpenPool_RunsMigrations(t *testing.T) {

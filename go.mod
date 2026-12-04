@@ -7,7 +7,6 @@ require (
 	cloud.google.com/go/cloudsqlconn v1.22.0
 	cloud.google.com/go/secretmanager v1.24.0
 	github.com/bmatcuk/doublestar/v4 v4.10.0
-	github.com/caarlos0/env/v11 v11.4.1
 	github.com/fergusstrange/embedded-postgres v1.34.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gorilla/mux v1.8.1

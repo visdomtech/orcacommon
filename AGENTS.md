@@ -79,8 +79,8 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * The `email` package has zero external dependencies beyond the Go standard library.
 
 ### 3. Configuration Convention
-* Struct tags follow the [caarlos0/env](https://github.com/caarlos0/env) convention (`env:"FIELD_NAME"`).
-* Consuming services are responsible for parsing env vars; this library does not auto-read them.
+* Consuming services populate configuration structs, typically from their `appconfig` tree.
+* This library does not read environment variables or define config struct tags.
 * All config structs implement `slog.LogValuer` to redact secrets — currently `DBConfig` (password), `MailgunConfig` (password), and `ephemeralauth.Config` (signing key, Turnstile secret). Redact by replacing the value with `"[REDACTED]"`.
 
 ### 4. Graceful Shutdown

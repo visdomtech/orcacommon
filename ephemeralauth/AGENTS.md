@@ -15,7 +15,7 @@ All middleware is `func(http.Handler) http.Handler` — compatible with gorilla/
 
 | File | Responsibility |
 |------|---------------|
-| `config.go` | Config struct (caarlos0/env tags), slog.LogValuer with secret redaction |
+| `config.go` | Config struct (appconfig-supplied fields), slog.LogValuer with secret redaction |
 | `token.go` | Issuer (Issue/Verify), Claims, DeriveKey (SHA-256 key normalisation), HashContext helper |
 | `guest.go` | GuestSession middleware, GuestSessionID helper |
 | `botverifier.go` | BotVerifier interface |
@@ -27,16 +27,9 @@ All middleware is `func(http.Handler) http.Handler` — compatible with gorilla/
 
 ## Configuration
 
-Config env tags are prefix-free so the struct can be embedded via `envPrefix`:
+The consuming service populates `Config`, typically from its appconfig tree. Field names are prefix-free so the parent configuration can apply its own naming scheme (for example `EPHEMERAL_SIGNING_KEY`). The library does not read environment variables.
 
-```go
-type AppConfig struct {
-    EphemeralAuth ephemeralauth.Config `envPrefix:"EPHEMERAL_"`
-}
-// Effective env vars: EPHEMERAL_SIGNING_KEY, EPHEMERAL_TOKEN_TTL_SECONDS, etc.
-```
-
-| Field | Env key (before prefix) | Default | Notes |
+| Field | Config key (before prefix) | Typical value | Notes |
 |-------|------------------------|---------|-------|
 | `SigningKey` | `SIGNING_KEY` | *(required)* | HMAC-SHA256 key; normalised via DeriveKey |
 | `TokenTTLSeconds` | `TOKEN_TTL_SECONDS` | `120` | Clamped to [60, 180] |

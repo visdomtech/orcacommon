@@ -46,16 +46,12 @@ type EmailMessage struct {
 }
 
 // MailgunConfig holds the configuration for a MailgunClient.
-//
-// The struct tags follow the caarlos0/env convention so that consumers using
-// that library can parse environment variables with a "MAILGUN_" prefix
-// (e.g. MAILGUN_ENDPOINT, MAILGUN_PASSWORD). The tags themselves do not
-// trigger automatic env-var reading; the caller is responsible for parsing.
+// The consuming service populates it, typically from its appconfig tree.
 type MailgunConfig struct {
-	Endpoint string `env:"ENDPOINT"`
-	User     string `env:"USER"`
-	Password string `env:"PASSWORD"`
-	From     string `env:"FROM" envDefault:"noti@doublefin.com"`
+	Endpoint string
+	User     string
+	Password string
+	From     string
 }
 
 // LogValue implements slog.LogValuer, redacting the password.

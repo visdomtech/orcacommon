@@ -39,14 +39,13 @@ client.Send(ctx, &email.EmailMessage{
 
 ## Configuration
 
-Requires the following environment variables in the consuming service:
+The consuming service supplies the following configuration values (conventionally from its appconfig tree):
 - `MAILGUN_ENDPOINT` — Mailgun API endpoint
 - `MAILGUN_USER` — Mailgun authentication username
 - `MAILGUN_PASSWORD` — Mailgun API key
 - `MAILGUN_FROM` — Default sender email address (falls back to per-message `EmailMessage.From` if unset)
 
-> **Note:** The `env` struct tags on `MailgunConfig` follow the [caarlos0/env](https://github.com/caarlos0/env) convention.
-> The consuming service is responsible for parsing them (e.g. `env.ParseWithOptions(&cfg, env.Options{Prefix: "MAILGUN_"})`).
+> **Note:** `MailgunConfig` has no config struct tags. The consuming service maps these keys itself; this library does not read environment variables.
 
 ### `From` address resolution order
 

@@ -8,20 +8,20 @@ import (
 )
 
 // DBConfig holds the database connection parameters.
-// Environment variables are read with the "DB_" prefix (e.g. DB_HOST, DB_PORT).
+// The consuming service populates it, typically from its appconfig tree.
 type DBConfig struct {
-	Host                string `env:"HOST"                  envDefault:"localhost"`
-	Port                int    `env:"PORT"                  envDefault:"5432"`
-	User                string `env:"USER"`
-	Password            string `env:"PASSWORD"`
-	Name                string `env:"NAME"`
-	CloudSQLInstance    string `env:"CLOUD_SQL_INSTANCE"`
+	Host             string
+	Port             int
+	User             string
+	Password         string
+	Name             string
+	CloudSQLInstance string
 	// MigrationSchema sets the PostgreSQL search_path for atlas migrations.
 	// Switching from the default "public" to another schema creates a new
 	// atlas_schema_revisions table in that schema; existing migration history
 	// in "public" is not carried over.
-	MigrationSchema     string `env:"MIGRATION_SCHEMA"      envDefault:"public"`
-	DatabaseURLTemplate string `env:"URL_TEMPLATE" envDefault:"postgres:tc://[username]:[password]@[host]:[port]/[database_name]"`
+	MigrationSchema     string
+	DatabaseURLTemplate string
 }
 
 // ResolveURL expands the DatabaseURLTemplate placeholders using the struct's own credential fields.

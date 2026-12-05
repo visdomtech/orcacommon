@@ -82,6 +82,9 @@ Statements that cannot run inside a transaction, such as
 schema even when a repeatable statement changes the session `search_path`.
 Before each repeatable runs, the runner restores `search_path` to
 `DBConfig.MigrationSchema`, so one file's session state cannot affect the next.
+It restores `search_path` again before the fresh-rebaseline marker lookup,
+which runs after repeatables and must read `atlas_schema_revisions` in the
+configured schema.
 
 The table is created only when the source has repeatable files. A run without
 repeatables adds no table, driver, query, or transaction.

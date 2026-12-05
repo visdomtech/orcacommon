@@ -122,6 +122,11 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 	// Record the fresh bootstrap only after migration succeeds. This keeps a
 	// retry from treating a partially applied fresh database as baselined.
 	if freshBootstrap {
+		// Repeatable or versioned SQL may leave search_path changed; the
+		// history lookup below must target the configured migration schema.
+		if err := setSearchPath(ctx, conn, schema); err != nil {
+			return err
+		}
 		if err := recordFreshRebaseline(ctx, conn, rebaseline); err != nil {
 			return err
 		}

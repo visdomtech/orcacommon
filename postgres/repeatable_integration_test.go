@@ -263,3 +263,41 @@ CREATE VIEW repeatable_view AS SELECT id FROM repeatable_demo;
 		t.Fatal("next repeatable ran in the previous file's search_path")
 	}
 }
+
+func TestRepeatableMigrations_FreshRebaselineWithSearchPath(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+
+	files := map[string]string{
+		"20260101000000_create_demo.sql": `
+CREATE SCHEMA IF NOT EXISTS repeatable_rebaseline_schema;
+CREATE TABLE repeatable_rebaseline_schema.repeatable_demo (id int);
+`,
+		"R__a_view.sql": `
+SET search_path TO repeatable_rebaseline_schema;
+CREATE VIEW repeatable_rebaseline_view AS SELECT id FROM repeatable_demo;
+`,
+	}
+	if err := runRepeatableSource(t, ctx, pool, files, "repeatable-rebaseline-search-path", "public", "20260101000000"); err != nil {
+		t.Fatalf("fresh rebaseline with a search_path-changing repeatable: %v", err)
+	}
+	if count := countRevisions(t, db); count != 1 {
+		t.Fatalf("fresh rebaseline history rows = %d, want 1", count)
+	}
+	if count := repeatableTrackingCount(t, db, "public"); count != 1 {
+		t.Fatalf("fresh rebaseline tracking rows = %d, want 1", count)
+	}
+	if !relationExists(t, db, "repeatable_rebaseline_schema.repeatable_rebaseline_view") {
+		t.Fatal("fresh rebaseline repeatable did not run in its configured search_path")
+	}
+	if backup, ok := markerBackup(t, db, "20260101000000"); !ok || backup != "" {
+		t.Fatalf("fresh rebaseline marker = (%q, %v), want empty backup and present", backup, ok)
+	}
+}

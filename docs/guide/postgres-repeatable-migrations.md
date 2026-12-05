@@ -210,7 +210,10 @@ If `MigrationSchema` is `custom_schema`, use
 
 The runner restores `search_path` to `MigrationSchema` before each repeatable
 and qualifies the tracking table, so a repeatable can change `search_path` for
-its own statements without affecting the next file or the checksum row.
+its own statements without affecting the next file or the checksum row. It
+restores `search_path` again before the fresh-rebaseline marker lookup, which
+runs after repeatables and must read `atlas_schema_revisions` in the configured
+schema.
 
 Repeatables never enter `atlas_schema_revisions`. An `R__` filename there is a
 defect, not normal state.

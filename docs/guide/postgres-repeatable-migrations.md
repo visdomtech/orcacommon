@@ -60,7 +60,8 @@ if err != nil {
 ```
 
 `DBConfig.MigrationSchema` must be set explicitly, as it is for any migration.
-The repeatable tracking table follows the same `search_path`:
+The repeatable tracking table is explicitly qualified with that schema, so it
+remains correct even if a repeatable statement changes `search_path`:
 
 ```go
 dbCfg := postgres.DBConfig{
@@ -207,6 +208,10 @@ ORDER BY name;
 If `MigrationSchema` is `custom_schema`, use
 `custom_schema.orcacommon_repeatable_migrations`.
 
+The runner restores `search_path` to `MigrationSchema` before each repeatable
+and qualifies the tracking table, so a repeatable can change `search_path` for
+its own statements without affecting the next file or the checksum row.
+
 Repeatables never enter `atlas_schema_revisions`. An `R__` filename there is a
 defect, not normal state.
 
@@ -294,4 +299,5 @@ Useful checks:
 - [PostgreSQL module notes](../../postgres/AGENTS.md)
 - [Rebaseline operator guide](postgres-rebaseline.md)
 - Implementation: `postgres/repeatable.go`, `postgres/migrate.go`
-- Tests: `postgres/repeatable_test.go`
+- Tests: `postgres/repeatable_test.go`; real-PostgreSQL integration coverage is
+  in `postgres/repeatable_integration_test.go` under the `integration` build tag.

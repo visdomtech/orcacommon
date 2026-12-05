@@ -18,18 +18,24 @@ const (
 	repeatablePrefix = "R__"
 	repeatableSuffix = ".sql"
 
-	// repeatableTrackingTable is intentionally unqualified. The migration
-	// runner sets search_path to the configured migration schema before this
-	// table is created or queried.
 	repeatableTrackingTable = "orcacommon_repeatable_migrations"
+)
 
-	createRepeatableTrackingTable = `
-CREATE TABLE IF NOT EXISTS orcacommon_repeatable_migrations (
+// qualifiedRepeatableTrackingTable returns the tracking table name explicitly
+// qualified by the configured migration schema. Repeatable SQL is allowed to
+// change search_path, so the tracking table must not depend on session state.
+func qualifiedRepeatableTrackingTable(schema string) string {
+	return quoteIdent(schema) + "." + quoteIdent(repeatableTrackingTable)
+}
+
+func createRepeatableTrackingTableSQL(table string) string {
+	return `
+CREATE TABLE IF NOT EXISTS ` + table + ` (
 	name       TEXT        NOT NULL PRIMARY KEY,
 	checksum   TEXT        NOT NULL,
 	applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`
-)
+}
 
 // repeatableMigration is a root-level R__description.sql file and its
 // content checksum. The checksum covers only this file's bytes, so an
@@ -114,19 +120,21 @@ func repeatableChecksum(content []byte) string {
 // checksums, executes new or changed files in description order, and records
 // each checksum in the same transaction as its SQL.
 //
-// The caller must already hold the migration advisory lock and must have set
-// search_path to the configured migration schema.
-func applyRepeatableMigrations(ctx context.Context, conn *sql.Conn, migrations []repeatableMigration) error {
+// The caller must already hold the migration advisory lock. The tracking table
+// is explicitly qualified with schema, and search_path is restored before each
+// file so repeatable SQL cannot redirect the runner or the next file.
+func applyRepeatableMigrations(ctx context.Context, conn *sql.Conn, schema string, migrations []repeatableMigration) error {
 	if len(migrations) == 0 {
 		return nil
 	}
 
-	if _, err := conn.ExecContext(ctx, createRepeatableTrackingTable); err != nil {
+	trackingTable := qualifiedRepeatableTrackingTable(schema)
+	if _, err := conn.ExecContext(ctx, createRepeatableTrackingTableSQL(trackingTable)); err != nil {
 		return fmt.Errorf("migrate: create repeatable tracking table: %w", err)
 	}
 
 	stored := make(map[string]string, len(migrations))
-	rows, err := conn.QueryContext(ctx, `SELECT name, checksum FROM `+quoteIdent(repeatableTrackingTable))
+	rows, err := conn.QueryContext(ctx, `SELECT name, checksum FROM `+trackingTable)
 	if err != nil {
 		return fmt.Errorf("migrate: read repeatable checksums: %w", err)
 	}
@@ -179,7 +187,10 @@ func applyRepeatableMigrations(ctx context.Context, conn *sql.Conn, migrations [
 	}
 
 	for _, migration := range pending {
-		if err := applyRepeatableMigration(ctx, conn, driver, migration); err != nil {
+		if err := setSearchPath(ctx, conn, schema); err != nil {
+			return err
+		}
+		if err := applyRepeatableMigration(ctx, conn, driver, trackingTable, migration); err != nil {
 			slog.ErrorContext(ctx, "migrate: repeatable failed",
 				"name", migration.file.Name(),
 				"description", migration.description,
@@ -193,7 +204,7 @@ func applyRepeatableMigrations(ctx context.Context, conn *sql.Conn, migrations [
 
 // applyRepeatableMigration runs one file and records its checksum in the
 // same transaction. A failure rolls back both the SQL and the checksum.
-func applyRepeatableMigration(ctx context.Context, conn *sql.Conn, driver migrate.Driver, migration repeatableMigration) error {
+func applyRepeatableMigration(ctx context.Context, conn *sql.Conn, driver migrate.Driver, trackingTable string, migration repeatableMigration) error {
 	stmts, err := migrate.FileStmts(driver, migration.file)
 	if err != nil {
 		return fmt.Errorf("migrate: repeatable %s: parse statements: %w", migration.file.Name(), err)
@@ -215,7 +226,7 @@ func applyRepeatableMigration(ctx context.Context, conn *sql.Conn, driver migrat
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO `+quoteIdent(repeatableTrackingTable)+`
+		INSERT INTO `+trackingTable+`
 			(name, checksum, applied_at)
 		VALUES ($1, $2, now())
 		ON CONFLICT (name) DO UPDATE SET

@@ -24,7 +24,7 @@ OpenPool(ctx, dbcfg, migrator)
     └── runMigrations(ctx, pool, migrator, key, schema, rebaseline)
          ├── Load migration files from embed.FS into Atlas MemDir
          │    └── Duplicate version prefix detection (clear error)
-         ├── Split source dir: validate the original atlas.sum, separate repeatables
+         ├── Split source dir (when repeatables exist): validate the original atlas.sum
          │    ├── Versioned files → filtered Atlas MemDir
          │    └── Root-level R__description.sql files → repeatable runner
          ├── Set search_path to MigrationSchema (default: "public")
@@ -75,7 +75,7 @@ Atlas-based migration runner:
 - **Advisory lock** — `pg_try_advisory_lock(773492011)` with 500ms polling, 30s max wait.
 - **`pgRevisions`** — custom `RevisionReadWriter` backed by `atlas_schema_revisions` table (auto-created).
 - **`embedDir`** — loads `fs.FS` into an Atlas `MemDir`, detects duplicate version prefixes, and rejects empty repeatable descriptions.
-- **`splitMigrationDir`** — validates the original `atlas.sum`, removes repeatables from the Atlas view, and returns the repeatable files for the post-Atlas runner.
+- **`splitMigrationDir`** — when repeatables are present, validates the original `atlas.sum`, removes repeatables from the Atlas view, and returns the repeatable files for the post-Atlas runner. The no-repeatable path returns the original directory unchanged.
 - **Repeatable migrations** — root-level `R__description.sql` files run after all pending versioned migrations. See [Repeatable Migrations](#repeatable-migrations-repeatablego) below.
 - **Rebaseline** — when `DBConfig.RebaselineLastMigration` is non-empty, checks the lifecycle marker, falls through for fresh/empty history, or replaces a non-empty history with one baseline revision. Rebaseline sees only the filtered versioned view. See [Rebaseline Operation](#rebaseline-operation) below, the [ADR](../docs/adr-postgres-rebaseline.md), and the [operator guide](../docs/guide/postgres-rebaseline.md).
 
@@ -91,7 +91,7 @@ ordering, verification, and recovery.
 - **Discovery:** only exact `R__` prefix and `.sql` suffix names are repeatable. `R__.sql` is rejected. Case-sensitive.
 - **Checksum:** lowercase SHA-256 of the file's own bytes. It is independent of Atlas per-file hashes, so a versioned-file change does not rerun an unchanged repeatable.
 - **Ordering:** new or changed files run by description, then filename.
-- **Tracking:** `orcacommon_repeatable_migrations` stores `(name, checksum, applied_at)`. The table is intentionally unqualified and follows the `MigrationSchema` search_path. It is created only when repeatable files exist.
+- **Tracking:** `orcacommon_repeatable_migrations` stores `(name, checksum, applied_at)`. The table is explicitly qualified with `MigrationSchema`, so it does not depend on session `search_path`; the runner restores the configured `search_path` before each repeatable. It is created only when repeatable files exist.
 - **Execution:** after every successful Atlas pass, including the no-pending path. Each file runs its statements and checksum upsert in one transaction. Stop at the first failure; earlier files remain committed and later files do not run. The next call retries the failed file.
 - **Checksum coverage:** consumers must regenerate `atlas.sum` after adding or changing any repeatable file. The original directory is validated before filtering so a stale checksum is not hidden.
 - **Rebaseline isolation:** repeatables never enter `atlas_schema_revisions` and are excluded from rebaseline's one-versioned-file precondition.

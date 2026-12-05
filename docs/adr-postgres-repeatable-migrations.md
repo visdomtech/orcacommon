@@ -25,15 +25,16 @@ migration behavior, including rebaseline, must remain compatible.
 
 Add a private repeatable path inside `postgres`:
 
-1. **Split the source directory before Atlas runs.** Validate the original
-   directory with `migrate.Validate`, partition root-level `R__description.sql`
-   files from versioned files, and build a versioned-only `migrate.MemDir` for
-   Atlas and rebaseline. If no repeatable files exist, return the original
-   directory unchanged.
+1. **Split the source directory before Atlas runs.** When repeatable files are
+   present, validate the original directory with `migrate.Validate`, partition
+   root-level `R__description.sql` files from versioned files, and build a
+   versioned-only `migrate.MemDir` for Atlas and rebaseline. If no repeatable
+   files exist, return the original directory unchanged.
 2. **Hash repeatable content independently.** Store a lowercase SHA-256 of each
    file's own bytes. Do not use Atlas's per-file hashes as repeatable state.
 3. **Track state in a schema-local table.** Create
-   `orcacommon_repeatable_migrations` only when repeatables are present. Store
+   `orcacommon_repeatable_migrations`, explicitly qualified with
+   `DBConfig.MigrationSchema`, only when repeatables are present. Store
    `(name, checksum, applied_at)` and load all rows with one query.
 4. **Run after Atlas succeeds.** Execute new or changed files after every
    successful Atlas pass, including the no-pending path and after a rebaseline
@@ -76,10 +77,11 @@ Statements that cannot run inside a transaction, such as
 
 ## Tracking and schema selection
 
-`orcacommon_repeatable_migrations` is intentionally unqualified. The pinned
-migration connection sets `search_path` to `DBConfig.MigrationSchema` before
-the table is created or queried, so the tracking table follows the same schema
-as Atlas history and versioned migrations.
+`orcacommon_repeatable_migrations` is explicitly qualified with
+`DBConfig.MigrationSchema`. The tracking path therefore follows the configured
+schema even when a repeatable statement changes the session `search_path`.
+Before each repeatable runs, the runner restores `search_path` to
+`DBConfig.MigrationSchema`, so one file's session state cannot affect the next.
 
 The table is created only when the source has repeatable files. A run without
 repeatables adds no table, driver, query, or transaction.

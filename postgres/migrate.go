@@ -83,8 +83,8 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 
 	// Set search_path on the pinned connection so that atlas and
 	// rebaseline operations target the specified schema.
-	if _, err := conn.ExecContext(ctx, "SET search_path TO "+quoteIdent(schema)); err != nil {
-		return fmt.Errorf("migrate: set search_path to %q: %w", schema, err)
+	if err := setSearchPath(ctx, conn, schema); err != nil {
+		return err
 	}
 	// Reset search_path before returning the connection to the pool so
 	// that subsequent borrowers do not inherit the modified session state.
@@ -115,7 +115,7 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 	if err := applyMigrations(ctx, conn, dir); err != nil {
 		return err
 	}
-	if err := applyRepeatableMigrations(ctx, conn, repeatables); err != nil {
+	if err := applyRepeatableMigrations(ctx, conn, schema, repeatables); err != nil {
 		return err
 	}
 
@@ -658,6 +658,13 @@ func (r *pgRevisions) scanRevision(s scanner) (*migrate.Revision, error) {
 // It doubles any embedded double-quotes and wraps the result in double-quotes.
 func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+func setSearchPath(ctx context.Context, conn *sql.Conn, schema string) error {
+	if _, err := conn.ExecContext(ctx, "SET search_path TO "+quoteIdent(schema)); err != nil {
+		return fmt.Errorf("migrate: set search_path to %q: %w", schema, err)
+	}
+	return nil
 }
 
 // doRebaseline replaces the existing migration history with a single baseline

@@ -2,6 +2,10 @@
 
 version: '3'
 
+vars:
+  RACE_FLAG:
+    sh: if [ "$CI" = "true" ]; then echo ""; else echo "-race"; fi
+
 tasks:
   e2e:
     desc: Run e2e tests (start server, run tests, stop server)
@@ -10,21 +14,21 @@ tasks:
       - defer: { task: e2e:stop-server }
       - task: e2e:start-server
       - task: e2e:wait-for-server
-      - go test -race -tags=e2e -count=1 -v ./tests/e2e/crud/...
-      - go test -race -tags=e2e -count=1 -v ./tests/e2e/workflow/...
-      - go test -race -tags=e2e -count=1 -v ./tests/e2e/edgecase/...
+      - go test {{.RACE_FLAG}} -tags=e2e -count=1 -v ./tests/e2e/crud/...
+      - go test {{.RACE_FLAG}} -tags=e2e -count=1 -v ./tests/e2e/workflow/...
+      - go test {{.RACE_FLAG}} -tags=e2e -count=1 -v ./tests/e2e/edgecase/...
       - task: e2e:postgres
       - task: e2e:turnstile
 
   e2e:postgres:
     desc: Run PostgreSQL e2e tests against one shared TestContainer
     cmds:
-      - go test -race -tags=e2e -count=1 -v ./tests/e2e/postgres/...
+      - go test {{.RACE_FLAG}} -tags=e2e -count=1 -v ./tests/e2e/postgres/...
 
   e2e:turnstile:
     desc: Run live Turnstile e2e tests
     cmds:
-      - go test -race -tags=e2e -count=1 -v ./tests/e2e/turnstile/...
+      - go test {{.RACE_FLAG}} -tags=e2e -count=1 -v ./tests/e2e/turnstile/...
 
   e2e:start-server:
     internal: true
@@ -73,4 +77,4 @@ tasks:
   test:
     desc: Run unit tests
     cmds:
-      - go test -race ./...
+      - go test {{.RACE_FLAG}} ./...

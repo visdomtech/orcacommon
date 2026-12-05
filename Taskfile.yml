@@ -18,7 +18,7 @@ tasks:
       - go test {{.RACE_FLAG}} -tags=e2e -count=1 -v ./tests/e2e/workflow/...
       - go test {{.RACE_FLAG}} -tags=e2e -count=1 -v ./tests/e2e/edgecase/...
       - task: e2e:postgres
-      - task: e2e:turnstile
+      # e2e:turnstile is separate because it calls the live Cloudflare API.
 
   e2e:postgres:
     desc: Run PostgreSQL e2e tests against one shared TestContainer

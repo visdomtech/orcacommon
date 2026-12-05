@@ -5,6 +5,12 @@
 - **Reference implementation:** Java `DatabaseMigration.java` and `ApplyRebaseline.java` in `dfapps/backend/hcback/config-jdbi/`.
 - **Status:** G1, G2, G3, G5, and G6 implemented; G4 deliberately out of scope.
 
+> Historical gap analysis. The implemented lifecycle and operational
+> procedures are documented in the
+> [rebaseline ADR](adr-postgres-rebaseline.md) and the
+> [operator guide](guide/postgres-rebaseline.md). Statements below that describe
+> pre-implementation behavior are kept for context; G4 remains out of scope.
+
 ## Implementation update (2026-12-05)
 
 The gaps below were implemented on top of `d7a1ed0`:
@@ -16,11 +22,16 @@ The gaps below were implemented on top of `d7a1ed0`:
 - **G6:** integration tests cover fresh, empty, fresh restart, fresh multi-file, repeated, concurrent, normal startup after rebaseline, marker survival with later migrations, marker inconsistency, fresh marker failure recovery, and a non-public schema. Pure unit tests cover version comparison and checksum lookup.
 - **G4:** not implemented. Lagging-database catch-up remains an operational precondition.
 
-## Assessment
+## Assessment (pre-implementation)
 
-The current Go implementation works for one specific case: an existing database whose latest history row is already at the configured version, where the operator runs the rebaseline once and immediately removes `RebaselineLastMigration`.
+At the reviewed revision, the Go implementation worked for one specific case:
+an existing database whose latest history row was already at the configured
+version, where the operator ran the rebaseline once and immediately removed
+`RebaselineLastMigration`.
 
-It is not yet a complete replacement for the Java lifecycle. The main gaps are fresh-environment handling, idempotency, and the coupling between the enable flag, the target version, and the single-file rule.
+It was not yet a complete replacement for the Java lifecycle. The main gaps
+were fresh-environment handling, idempotency, and the coupling between the
+enable flag, the target version, and the single-file rule.
 
 ## Gap summary
 

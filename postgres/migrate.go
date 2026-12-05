@@ -67,6 +67,10 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 	if err != nil {
 		return fmt.Errorf("migrate: open migration dir: %w", err)
 	}
+	dir, repeatables, err := splitMigrationDir(dir)
+	if err != nil {
+		return err
+	}
 
 	// Pin a dedicated connection for advisory lock ownership and (when
 	// enabled) the rebaseline transaction. This prevents the lock from
@@ -109,6 +113,9 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 	}
 
 	if err := applyMigrations(ctx, conn, dir); err != nil {
+		return err
+	}
+	if err := applyRepeatableMigrations(ctx, conn, repeatables); err != nil {
 		return err
 	}
 
@@ -434,20 +441,24 @@ func embedDir(fsys fs.FS, key string) (migrate.Dir, error) {
 			continue
 		}
 		name := e.Name()
-		// Guard against duplicate migration versions. Two .sql files sharing
-		// the same version prefix cause an opaque runtime panic inside the
-		// Atlas executor (index out of range on PartialHashes). Catch this
-		// early with a clear error instead.
+		// Repeatable files have no Atlas version; leave them out of the
+		// duplicate-version guard so multiple R__ files are valid.
 		if strings.HasSuffix(name, ".sql") {
-			if ver := versionPrefix(name); ver != "" {
-				if prev, ok := seen[ver]; ok {
-					return nil, fmt.Errorf(
-						"migrate: duplicate migration version %q: files %q and %q share the same version prefix "+
-							"(Atlas versions must be unique; rename one file to a different timestamp)",
-						ver, prev, name,
-					)
+			_, repeatable, err := repeatableDescription(name)
+			if err != nil {
+				return nil, fmt.Errorf("migrate: repeatable migration name %q: %w", name, err)
+			}
+			if !repeatable {
+				if ver := versionPrefix(name); ver != "" {
+					if prev, ok := seen[ver]; ok {
+						return nil, fmt.Errorf(
+							"migrate: duplicate migration version %q: files %q and %q share the same version prefix "+
+								"(Atlas versions must be unique; rename one file to a different timestamp)",
+							ver, prev, name,
+						)
+					}
+					seen[ver] = name
 				}
-				seen[ver] = name
 			}
 		}
 		data, err := fs.ReadFile(fsys, name)

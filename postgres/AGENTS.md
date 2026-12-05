@@ -22,21 +22,25 @@ OpenPool(ctx, dbcfg, migrator)
          └── Standard postgres:// URL → pgxpool.New()
     │
     └── runMigrations(ctx, pool, migrator, key, schema, rebaseline)
-         ├── Set search_path to MigrationSchema (default: "public")
-         ├── Open Atlas postgres driver (on pinned connection)
          ├── Load migration files from embed.FS into Atlas MemDir
          │    └── Duplicate version prefix detection (clear error)
+         ├── Split source dir: validate the original atlas.sum, separate repeatables
+         │    ├── Versioned files → filtered Atlas MemDir
+         │    └── Root-level R__description.sql files → repeatable runner
+         ├── Set search_path to MigrationSchema (default: "public")
          ├── Acquire PostgreSQL advisory lock (key: 773492011, 30s timeout)
          │    └── Pinned *sql.Conn for session-level lock ownership
          ├── Rebaseline branch (when DB_REBASELINE_LAST_MIGRATION is set)
          │    ├── Validate migration dir checksum
-         │    ├── Require exactly 1 migration file matching configured version
+         │    ├── Require exactly 1 versioned migration file matching configured version
          │    ├── Validate latest history revision matches and is complete
          │    ├── Atomic: rename old table → backup, rename pkey index
          │    ├── Atomic: create fresh table, write baseline revision
          │    └── Return (migration SQL never executes)
+         ├── Open Atlas postgres driver (on pinned connection)
          ├── pgRevisions (custom RevisionReadWriter backed by atlas_schema_revisions)
-         └── Execute pending migrations (non-linear order, WithAllowDirty)
+         ├── Execute pending versioned migrations (non-linear order, WithAllowDirty)
+         └── Execute new or changed repeatables in description order (one transaction per file)
 ```
 
 ## Components
@@ -70,8 +74,27 @@ Atlas-based migration runner:
 - **`Migrator`** — bundles `fs.FS` (migration files). Constructed via `NewMigrator(migrationFiles fs.FS)`.
 - **Advisory lock** — `pg_try_advisory_lock(773492011)` with 500ms polling, 30s max wait.
 - **`pgRevisions`** — custom `RevisionReadWriter` backed by `atlas_schema_revisions` table (auto-created).
-- **`embedDir`** — loads `fs.FS` into an Atlas `MemDir`, detects duplicate version prefixes.
-- **Rebaseline** — when `DBConfig.RebaselineLastMigration` is non-empty, checks the lifecycle marker, falls through for fresh/empty history, or replaces a non-empty history with one baseline revision. See [Rebaseline Operation](#rebaseline-operation) below, the [ADR](../docs/adr-postgres-rebaseline.md), and the [operator guide](../docs/guide/postgres-rebaseline.md).
+- **`embedDir`** — loads `fs.FS` into an Atlas `MemDir`, detects duplicate version prefixes, and rejects empty repeatable descriptions.
+- **`splitMigrationDir`** — validates the original `atlas.sum`, removes repeatables from the Atlas view, and returns the repeatable files for the post-Atlas runner.
+- **Repeatable migrations** — root-level `R__description.sql` files run after all pending versioned migrations. See [Repeatable Migrations](#repeatable-migrations-repeatablego) below.
+- **Rebaseline** — when `DBConfig.RebaselineLastMigration` is non-empty, checks the lifecycle marker, falls through for fresh/empty history, or replaces a non-empty history with one baseline revision. Rebaseline sees only the filtered versioned view. See [Rebaseline Operation](#rebaseline-operation) below, the [ADR](../docs/adr-postgres-rebaseline.md), and the [operator guide](../docs/guide/postgres-rebaseline.md).
+
+### Repeatable Migrations (`repeatable.go`)
+
+A repeatable migration is a root-level `R__description.sql` file. No consumer
+configuration or new entry point is required; `NewMigrator` and `OpenPool`
+remain unchanged. See the [ADR](../docs/adr-postgres-repeatable-migrations.md)
+for the design and rejected alternatives.
+
+- **Discovery:** only exact `R__` prefix and `.sql` suffix names are repeatable. `R__.sql` is rejected. Case-sensitive.
+- **Checksum:** lowercase SHA-256 of the file's own bytes. It is independent of Atlas per-file hashes, so a versioned-file change does not rerun an unchanged repeatable.
+- **Ordering:** new or changed files run by description, then filename.
+- **Tracking:** `orcacommon_repeatable_migrations` stores `(name, checksum, applied_at)`. The table is intentionally unqualified and follows the `MigrationSchema` search_path. It is created only when repeatable files exist.
+- **Execution:** after every successful Atlas pass, including the no-pending path. Each file runs its statements and checksum upsert in one transaction. Stop at the first failure; earlier files remain committed and later files do not run. The next call retries the failed file.
+- **Checksum coverage:** consumers must regenerate `atlas.sum` after adding or changing any repeatable file. The original directory is validated before filtering so a stale checksum is not hidden.
+- **Rebaseline isolation:** repeatables never enter `atlas_schema_revisions` and are excluded from rebaseline's one-versioned-file precondition.
+- **SQL constraint:** transaction-unsafe statements such as `CREATE INDEX CONCURRENTLY` are not supported in repeatable files.
+- **Removal and rename:** removing a repeatable does not remove database objects or its tracking row. A rename creates a new identity and runs as a new file.
 
 ### Graceful Shutdown (`pool.go`)
 `init()` launches `gracefulShutdown()` goroutine. Consuming apps MUST call

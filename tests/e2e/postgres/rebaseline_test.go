@@ -4,6 +4,7 @@ package postgres_e2e
 
 import (
 	"context"
+	"io/fs"
 	"strings"
 	"sync"
 	"testing"
@@ -455,10 +456,11 @@ func TestRebaseline_MarkerSurvivesNewMigrations(t *testing.T) {
 
 	key := testKey(t, "marker-later")
 	closeKey(t, key)
-	baselineSQL := `-- Test migration for rebaseline tests. Creates a sentinel table
--- to verify whether migration SQL was executed.
-CREATE TABLE migration_sentinel (id INT NOT NULL DEFAULT 1);
-`
+	baselineSQLBytes, err := fs.ReadFile(loadRebaselineFS(t), rebaselineVersion+"_rebaseline_test.sql")
+	if err != nil {
+		t.Fatalf("read embedded baseline SQL: %v", err)
+	}
+	baselineSQL := string(baselineSQLBytes)
 	if _, err := openKeyedPool(t, dbName, key, pg.NewMigrator(loadRebaselineFS(t)), "public", rebaselineVersion); err != nil {
 		t.Fatalf("initial rebaseline: %v", err)
 	}

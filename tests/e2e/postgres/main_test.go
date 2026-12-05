@@ -6,7 +6,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	pg "github.com/visdomtech/orcacommon/postgres"
@@ -28,6 +31,18 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	sharedPool = pool
+
+	// A test timeout or Ctrl-C must not leave the container behind: Ryuk is
+	// disabled, so handle the process signals that testing and shells send.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = pg.ClosePoolWithKey(ctx, "__shared__")
+		os.Exit(1)
+	}()
 
 	code := m.Run()
 

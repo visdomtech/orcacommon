@@ -102,38 +102,44 @@ already-closed key is a no-op for `ClosePoolWithKey`).
 | `NAME` | — | Database name |
 | `CLOUD_SQL_INSTANCE` | — | Cloud SQL instance (`project:region:instance`) |
 | `MIGRATION_SCHEMA` | `public` | PostgreSQL search_path for migrations |
-| `REBASELINE_LAST_MIGRATION` | — (empty) | Enables rebaseline; set to the last applied migration version. Remove after successful rollout. |
+| `REBASELINE_LAST_MIGRATION` | — (empty) | Enables the guarded rebaseline; set to the last applied migration version. May remain set after completion. |
 | `URL_TEMPLATE` | `postgres:tc://[username]:[password]@[host]:[port]/[database_name]` | Connection URL template |
 
 ### Rebaseline Operation
 
-When `DB_REBASELINE_LAST_MIGRATION` is set to a non-empty version string, `runMigrations` performs an atomic rebaseline instead of normal migration execution. This replaces the full migration history with a single baseline revision, preserving the old history as a backup.
+When `DB_REBASELINE_LAST_MIGRATION` is set to a non-empty version string, `runMigrations` checks the migration lifecycle before doing any work:
 
-**Preconditions** (all checked before any persistent change):
+1. **Marker exists for the version** → validate the active revision and skip rebaseline; normal migrations continue.
+2. **History absent or empty** → treat as fresh; run normal migrations, then record a fresh marker.
+3. **History non-empty, no marker** → validate and perform the atomic rebaseline.
+
+The marker table `atlas_schema_revisions_rebaseline` stores `(version, backup_table, applied_at)`. An empty `backup_table` means a fresh bootstrap. The marker is written inside the history-swap transaction, or after a successful fresh migration.
+
+**Rebaseline preconditions** (all checked before any persistent change):
 1. Migration directory checksum is valid (`atlas.sum` matches files).
-2. Exactly one versioned `.sql` migration file exists in the directory.
+2. Exactly one versioned `.sql` migration file exists in the directory. This applies only to the first rebaseline of a non-empty history.
 3. The migration file version matches the configured `REBASELINE_LAST_MIGRATION`.
 4. The `atlas_schema_revisions` table exists and is non-empty.
-5. The latest revision version matches the configured version.
-6. The latest revision is fully applied (`applied == total`) with no error.
+5. The highest revision version matches the configured version. Versions are compared component-wise, so both timestamps and semver-like values work.
+6. The highest revision is fully applied (`applied == total`) with no error.
+7. The `atlas.sum` entry for the file exists and has a non-empty hash.
 
-If any precondition fails, a clear error is returned before any history change. The rebaseline does **not** fall back to normal migration execution.
+If any precondition fails, a clear error is returned before any history change. A non-empty history with no marker fails closed; a fresh or empty history intentionally falls through to normal migration.
 
 **Atomic operation** (single PostgreSQL transaction):
 1. Rename `atlas_schema_revisions` → `atlas_schema_revisions_backup_<timestamp>`.
 2. Rename `atlas_schema_revisions_pkey` → `<backup_table>_pkey`.
 3. Create a fresh `atlas_schema_revisions` table.
 4. Write one baseline revision (`RevisionTypeBaseline`) for the migration file.
+5. Write the rebaseline marker.
 
 **Backup format:** `atlas_schema_revisions_backup_YYYYMMDDTHHMMSSnnnnnnnnnZ` (UTC nanosecond timestamp). The backup retains all old revision rows and the renamed primary-key index.
 
-**Recovery:** Manual. The library does not restore, retain, or delete backups. Operators must remove the `DB_REBASELINE_LAST_MIGRATION` setting after a successful rollout. Schema drift detection, backup restoration, and backup retention remain outside the library.
+**Idempotency:** Repeated or concurrent enabled starts validate the marker and skip the swap. At most one backup is created for a given configured version. The flag may remain enabled while later migrations are added; the marker is inert after completion.
 
-**Precedence:** When enabled, rebaseline takes precedence over normal migration execution and returns before any migration SQL runs.
+**Recovery:** Manual. The library does not restore, retain, or delete backups. Schema drift detection, backup restoration, and backup retention remain outside the library. Deleting or truncating the active history while a marker exists is an inconsistency error.
 
-**Repeated runs:** Each valid enabled run creates a distinct backup. Operators should remove the setting promptly.
-
-**Required privileges:** The database user must own the `atlas_schema_revisions` table or have `ALTER` privilege on it, plus `CREATE TABLE` in the target schema. This is in addition to whatever privileges normal migrations require.
+**Required privileges:** The database user must own the `atlas_schema_revisions` table or have `ALTER` privilege on it, plus `CREATE TABLE` in the target schema for both the history and marker tables. This is in addition to whatever privileges normal migrations require.
 
 ### Special URL prefixes
 - `postgres:embedded:?datapath=/tmp/pgdata&user=dev&password=dev_only&name=mydb` (local dev only — never use weak credentials for real data)

@@ -23,10 +23,12 @@ type DBConfig struct {
 	MigrationSchema     string
 	DatabaseURLTemplate string
 	// RebaselineLastMigration, when non-empty, enables the rebaseline
-	// operation. It specifies the version of the last applied migration
-	// that must match the latest revision in the history table and the
-	// single migration file in the directory. An empty value (the default)
-	// preserves all current migration behavior.
+	// operation. It specifies the version of the last applied migration that
+	// must match the latest revision in the history table and the single
+	// migration file in the directory. Once a rebaseline marker or fresh
+	// bootstrap is recorded, the setting is inert and normal migrations
+	// continue. An empty value (the default) preserves all current migration
+	// behavior.
 	RebaselineLastMigration string
 }
 

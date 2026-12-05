@@ -20,6 +20,19 @@ import (
 // advisoryLockKey is a stable application-wide lock key for serialising migrations across replicas.
 const advisoryLockKey = int64(773492011)
 
+const (
+	// rebaselineMarkerTable records completed rebaseline/fresh-bootstrap
+	// operations so retries and restarts do not repeat the history swap.
+	rebaselineMarkerTable = "atlas_schema_revisions_rebaseline"
+	// An empty backup_table records a fresh bootstrap with no history to back up.
+	createRebaselineMarkerTable = `
+CREATE TABLE IF NOT EXISTS atlas_schema_revisions_rebaseline (
+	version       TEXT        NOT NULL PRIMARY KEY,
+	backup_table  TEXT        NOT NULL DEFAULT '',
+	applied_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+)`
+)
+
 // Migrator bundles the migration file source. It is passed to OpenPool
 // (and internally to runMigrations) to locate the embedded migration files.
 type Migrator struct {
@@ -38,9 +51,10 @@ func NewMigrator(migrationFiles fs.FS) *Migrator {
 // replicas from racing. Returns a non-nil error if any migration fails;
 // callers must not start the server in that case.
 //
-// When rebaseline is non-empty, the function performs an atomic rebaseline
-// operation instead of normal migration execution. See doRebaseline for
-// the full precondition list and atomic sequence.
+// When rebaseline is non-empty, the function first checks whether the target
+// baseline was already recorded. If not, a non-empty history is rebaselined
+// atomically, while absent or empty history falls through to normal migration.
+// See doRebaseline for the full precondition list and atomic sequence.
 func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, key string, schema string, rebaseline string) error {
 	if migrator == nil {
 		return nil
@@ -81,14 +95,52 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 	}
 	defer releaseAdvisoryLock(ctx, conn)
 
-	// Rebaseline branch: when enabled, perform the atomic rebaseline
-	// on the locked connection and return without executing any migration SQL.
+	freshBootstrap := false
 	if rebaseline != "" {
-		return doRebaseline(ctx, conn, dir, rebaseline, schema)
+		applied, err := rebaselineAlreadyApplied(ctx, conn, schema, rebaseline)
+		if err != nil {
+			return err
+		}
+		if applied {
+			slog.InfoContext(ctx, "atlas migration: rebaseline already applied; continuing normal migration",
+				"version", rebaseline)
+		} else {
+			state, err := readRevisionHistoryState(ctx, conn, schema)
+			if err != nil {
+				return err
+			}
+			switch state {
+			case revisionHistoryAbsent:
+				slog.InfoContext(ctx, "atlas migration: history absent; treating as fresh",
+					"version", rebaseline)
+				freshBootstrap = true
+			case revisionHistoryEmpty:
+				slog.WarnContext(ctx, "atlas migration: history table is empty; treating as fresh",
+					"version", rebaseline)
+				freshBootstrap = true
+			case revisionHistoryPresent:
+				return doRebaseline(ctx, conn, dir, rebaseline, schema)
+			}
+		}
 	}
 
-	// Normal migration path: open the atlas driver on the pinned
-	// connection and execute pending migrations.
+	if err := applyMigrations(ctx, conn, dir); err != nil {
+		return err
+	}
+
+	// Record the fresh bootstrap only after migration succeeds. This keeps a
+	// retry from treating a partially applied fresh database as baselined.
+	if freshBootstrap {
+		if err := recordFreshRebaseline(ctx, conn, rebaseline); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyMigrations opens the Atlas driver on the pinned connection and executes
+// all pending migrations.
+func applyMigrations(ctx context.Context, conn *sql.Conn, dir migrate.Dir) error {
 	driver, err := postgres.Open(conn)
 	if err != nil {
 		return fmt.Errorf("migrate: open atlas driver: %w", err)
@@ -139,6 +191,141 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 			"direction", "up",
 			"duration_ms", durMs,
 		)
+	}
+	return nil
+}
+
+// revisionHistoryState classifies the migration history without creating it.
+type revisionHistoryState int
+
+const (
+	revisionHistoryAbsent revisionHistoryState = iota
+	revisionHistoryEmpty
+	revisionHistoryPresent
+)
+
+// readRevisionHistoryState reports whether atlas_schema_revisions is absent,
+// empty, or contains at least one revision.
+func readRevisionHistoryState(ctx context.Context, conn *sql.Conn, schema string) (revisionHistoryState, error) {
+	var exists bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'atlas_schema_revisions')`,
+		schema,
+	).Scan(&exists); err != nil {
+		return 0, fmt.Errorf("migrate: rebaseline: check history table: %w", err)
+	}
+	if !exists {
+		return revisionHistoryAbsent, nil
+	}
+
+	var count int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM atlas_schema_revisions`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("migrate: rebaseline: count history revisions: %w", err)
+	}
+	if count == 0 {
+		return revisionHistoryEmpty, nil
+	}
+	return revisionHistoryPresent, nil
+}
+
+// rebaselineAlreadyApplied reports whether a completed rebaseline marker exists
+// for version. When a marker exists, the active history must still contain that
+// revision; a missing or incomplete revision is an inconsistent state and fails
+// closed.
+func rebaselineAlreadyApplied(ctx context.Context, conn *sql.Conn, schema string, version string) (bool, error) {
+	var markerExists bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)`,
+		schema, rebaselineMarkerTable,
+	).Scan(&markerExists); err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: check marker table: %w", err)
+	}
+	if !markerExists {
+		return false, nil
+	}
+
+	var backupTable string
+	err := conn.QueryRowContext(ctx,
+		`SELECT backup_table FROM `+quoteIdent(rebaselineMarkerTable)+` WHERE version = $1`,
+		version,
+	).Scan(&backupTable)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: read marker: %w", err)
+	}
+
+	var historyExists bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'atlas_schema_revisions')`,
+		schema,
+	).Scan(&historyExists); err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: check history for marker: %w", err)
+	}
+	if !historyExists {
+		return false, fmt.Errorf("migrate: rebaseline: marker exists for version %q but atlas_schema_revisions is missing", version)
+	}
+
+	var (
+		applied  int
+		total    int
+		revError string
+	)
+	err = conn.QueryRowContext(ctx,
+		`SELECT applied, total, error FROM atlas_schema_revisions WHERE version = $1`,
+		version,
+	).Scan(&applied, &total, &revError)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("migrate: rebaseline: marker exists for version %q but active history has no matching revision", version)
+	}
+	if err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: read revision for marker: %w", err)
+	}
+	if applied != total {
+		return false, fmt.Errorf("migrate: rebaseline: marker version %q is partially applied (applied=%d, total=%d)", version, applied, total)
+	}
+	if revError != "" {
+		return false, fmt.Errorf("migrate: rebaseline: marker version %q has error: %s", version, revError)
+	}
+
+	slog.InfoContext(ctx, "atlas migration: rebaseline marker validated",
+		"version", version, "backup_table", backupTable)
+	return true, nil
+}
+
+// recordFreshRebaseline records a successful fresh bootstrap. The configured
+// version must have been applied by the normal migration path.
+func recordFreshRebaseline(ctx context.Context, conn *sql.Conn, version string) error {
+	var applied bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM atlas_schema_revisions WHERE version = $1)`,
+		version,
+	).Scan(&applied); err != nil {
+		return fmt.Errorf("migrate: rebaseline: check fresh baseline revision: %w", err)
+	}
+	if !applied {
+		return fmt.Errorf("migrate: rebaseline: configured version %q was not applied during fresh migration", version)
+	}
+	if err := writeRebaselineMarker(ctx, conn, version, ""); err != nil {
+		return fmt.Errorf("migrate: rebaseline: record fresh marker: %w", err)
+	}
+	slog.InfoContext(ctx, "atlas migration: fresh baseline recorded", "version", version)
+	return nil
+}
+
+// writeRebaselineMarker creates the marker table if needed and inserts a row for
+// version. It must run in the same transaction as the history swap when one is
+// performed.
+func writeRebaselineMarker(ctx context.Context, db execQuerier, version string, backupTable string) error {
+	if _, err := db.ExecContext(ctx, createRebaselineMarkerTable); err != nil {
+		return fmt.Errorf("create marker table: %w", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO `+quoteIdent(rebaselineMarkerTable)+` (version, backup_table) VALUES ($1, $2)`,
+		version, backupTable,
+	); err != nil {
+		return fmt.Errorf("insert marker: %w", err)
 	}
 	return nil
 }
@@ -373,7 +560,8 @@ func quoteIdent(name string) string {
 
 // doRebaseline replaces the existing migration history with a single baseline
 // revision. It validates all preconditions, backs up the old history table,
-// creates a fresh one, and writes the baseline revision — all atomically.
+// creates a fresh one, and writes the baseline revision and marker — all
+// atomically. The caller must ensure that no marker exists for version.
 //
 // Preconditions (all checked before any persistent change):
 //  1. Migration directory checksum is valid (atlas.sum matches files).
@@ -388,7 +576,8 @@ func quoteIdent(name string) string {
 //  2. Rename the primary-key index to <backup_table>_pkey.
 //  3. Create a fresh atlas_schema_revisions table.
 //  4. Write one baseline revision for the migration file.
-//  5. Commit (or rollback on any failure).
+//  5. Write the rebaseline marker.
+//  6. Commit (or rollback on any failure).
 //
 // The migration file SQL is never executed.
 func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version string, schema string) (err error) {
@@ -431,19 +620,18 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 	}
 
 	// 5-6. Read the latest revision and validate preconditions.
-	var (
-		latestVersion string
-		applied       int
-		total         int
-		revError      string
-	)
-	if err := conn.QueryRowContext(ctx,
-		`SELECT version, applied, total, error FROM atlas_schema_revisions ORDER BY version DESC LIMIT 1`,
-	).Scan(&latestVersion, &applied, &total, &revError); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("migrate: rebaseline: atlas_schema_revisions table exists but contains no rows")
-		}
-		return fmt.Errorf("migrate: rebaseline: read latest revision: %w", err)
+	latestVersion, applied, total, revError, err := latestRevision(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if latestVersion != version {
+		return fmt.Errorf("migrate: rebaseline: latest history version %q does not match configured version %q", latestVersion, version)
+	}
+	if applied != total {
+		return fmt.Errorf("migrate: rebaseline: latest revision %q is partially applied (applied=%d, total=%d)", latestVersion, applied, total)
+	}
+	if revError != "" {
+		return fmt.Errorf("migrate: rebaseline: latest revision %q has error: %s", latestVersion, revError)
 	}
 	if latestVersion != version {
 		return fmt.Errorf("migrate: rebaseline: latest history version %q does not match configured version %q", latestVersion, version)
@@ -495,14 +683,13 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 
 	// 4. Write the baseline revision. Populate the hash from the migration
 	// file checksum so that Atlas tooling can verify content integrity.
-	var fileHash string
-	if hf, hfErr := dir.Checksum(); hfErr == nil {
-		for _, entry := range hf {
-			if entry.N == files[0].Name() {
-				fileHash = entry.H
-				break
-			}
-		}
+	hf, err := dir.Checksum()
+	if err != nil {
+		return fmt.Errorf("migrate: rebaseline: read migration checksum: %w", err)
+	}
+	fileHash, err := migrationFileHash(hf, files[0].Name())
+	if err != nil {
+		return fmt.Errorf("migrate: rebaseline: %w", err)
 	}
 	rev := &migrate.Revision{
 		Version:     fileVersion,
@@ -517,6 +704,11 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 		return fmt.Errorf("migrate: rebaseline: write baseline revision: %w", err)
 	}
 
+	// 5. Record the marker in the same transaction as the history swap.
+	if err := writeRebaselineMarker(ctx, tx, version, backupTable); err != nil {
+		return fmt.Errorf("migrate: rebaseline: write marker: %w", err)
+	}
+
 	// 5. Commit.
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("migrate: rebaseline: commit: %w", err)
@@ -528,6 +720,126 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
 	return nil
+}
+
+// latestRevision returns the highest revision in atlas_schema_revisions using
+// compareVersions. Reading all rows avoids PostgreSQL text ordering, which
+// misorders semver-like versions such as 1.8.9.9 and 1.8.9.11.
+func latestRevision(ctx context.Context, conn *sql.Conn) (string, int, int, string, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT version, applied, total, error FROM atlas_schema_revisions`)
+	if err != nil {
+		return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: read history revisions: %w", err)
+	}
+	defer rows.Close()
+
+	var (
+		latestVersion string
+		latestApplied int
+		latestTotal   int
+		latestError   string
+		found         bool
+	)
+	for rows.Next() {
+		var (
+			version string
+			applied int
+			total   int
+			revErr  string
+		)
+		if err := rows.Scan(&version, &applied, &total, &revErr); err != nil {
+			return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: scan history revision: %w", err)
+		}
+		if !found || compareVersions(version, latestVersion) > 0 {
+			latestVersion = version
+			latestApplied = applied
+			latestTotal = total
+			latestError = revErr
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: iterate history revisions: %w", err)
+	}
+	if !found {
+		return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: atlas_schema_revisions table exists but contains no rows")
+	}
+	return latestVersion, latestApplied, latestTotal, latestError, nil
+}
+
+// compareVersions orders dot-separated versions. Numeric components are
+// compared numerically; other components are compared lexically. This handles
+// zero-padded timestamps and semver-like values without a format restriction.
+func compareVersions(a, b string) int {
+	if a == b {
+		return 0
+	}
+	aParts := strings.Split(a, ".")
+	bParts := strings.Split(b, ".")
+	n := len(aParts)
+	if len(bParts) > n {
+		n = len(bParts)
+	}
+	for i := 0; i < n; i++ {
+		aPart, bPart := "0", "0"
+		if i < len(aParts) && aParts[i] != "" {
+			aPart = aParts[i]
+		}
+		if i < len(bParts) && bParts[i] != "" {
+			bPart = bParts[i]
+		}
+		if cmp := compareVersionPart(aPart, bPart); cmp != 0 {
+			return cmp
+		}
+	}
+	return 0
+}
+
+func compareVersionPart(a, b string) int {
+	if !isDigits(a) || !isDigits(b) {
+		return strings.Compare(a, b)
+	}
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if a == "" {
+		a = "0"
+	}
+	if b == "" {
+		b = "0"
+	}
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// migrationFileHash returns the atlas.sum hash for name. Missing entries are an
+// error: the baseline revision must never be written with an empty hash.
+func migrationFileHash(hf migrate.HashFile, name string) (string, error) {
+	for _, entry := range hf {
+		if entry.N != name {
+			continue
+		}
+		if entry.H == "" {
+			break
+		}
+		return entry.H, nil
+	}
+	return "", fmt.Errorf("checksum entry missing for %q", name)
 }
 
 // Ensure pgRevisions implements the interface at compile time.

@@ -3,7 +3,18 @@
 - **Reviewed revision:** `ca1764c`
 - **Scope:** Current Go implementation in `postgres/migrate.go` and `postgres/dbconfig.go`.
 - **Reference implementation:** Java `DatabaseMigration.java` and `ApplyRebaseline.java` in `dfapps/backend/hcback/config-jdbi/`.
-- **Status:** Analysis only; no code changed by this document.
+- **Status:** G1, G2, G3, G5, and G6 implemented; G4 deliberately out of scope.
+
+## Implementation update (2026-12-05)
+
+The gaps below were implemented on top of `d7a1ed0`:
+
+- **G1:** absent or empty `atlas_schema_revisions` is treated as fresh and falls through to normal migration; empty triggers a warning.
+- **G2:** `atlas_schema_revisions_rebaseline` is an explicit marker table. A marker is written in the rebaseline transaction, or after a successful fresh bootstrap. Repeated and concurrent starts validate the marker and skip the swap.
+- **G3:** the flag may remain enabled. Once a marker exists, later migration sets run normally. The first rebaseline of a non-empty history still requires exactly one migration file; fresh bootstraps may contain multiple files.
+- **G5:** checksum lookup failures now fail the rebaseline; highest-revision selection uses a component-aware version comparator instead of PostgreSQL text ordering.
+- **G6:** integration tests cover fresh, empty, fresh restart, fresh multi-file, repeated, concurrent, normal startup after rebaseline, marker survival with later migrations, and marker inconsistency. Pure unit tests cover version comparison and checksum lookup.
+- **G4:** not implemented. Lagging-database catch-up remains an operational precondition.
 
 ## Assessment
 
@@ -326,3 +337,5 @@ If the immediate goal is to make the feature usable without a full Java-parity r
 3. Keep the one-shot contract and document the removal step prominently.
 4. Add the lifecycle tests.
 5. Leave lagging-database catch-up as an explicit operational precondition until a separate design is approved.
+
+> **Superseded:** The implementation chose Option B (explicit marker table) and made the flag safe to leave enabled. G4 remains excluded by decision. See the ADR and `postgres/AGENTS.md` for the current contract.

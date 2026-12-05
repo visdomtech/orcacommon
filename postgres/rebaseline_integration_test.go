@@ -8,11 +8,10 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
-	"time"
+	"testing/fstest"
 
 	"ariga.io/atlas/sql/migrate"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,7 +27,7 @@ const rebaselineVersion = "20260101000000"
 
 // rebaselineTestEnv holds the shared test infrastructure for rebaseline tests.
 type rebaselineTestEnv struct {
-	dsn    string
+	dsn     string
 	cleanup func()
 }
 
@@ -164,6 +163,54 @@ func listBackupTables(t *testing.T, db *sql.DB) []string {
 	return tables
 }
 
+// markerBackup returns the backup table recorded for version, and whether a
+// marker row exists.
+func markerBackup(t *testing.T, db *sql.DB, version string) (string, bool) {
+	t.Helper()
+	if !tableExists(t, db, rebaselineMarkerTable) {
+		return "", false
+	}
+	var backup string
+	err := db.QueryRow(`SELECT backup_table FROM `+quoteIdent(rebaselineMarkerTable)+` WHERE version = $1`, version).Scan(&backup)
+	if err == sql.ErrNoRows {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("read rebaseline marker: %v", err)
+	}
+	return backup, true
+}
+
+// buildMigrationFS builds an in-memory migration source with a valid atlas.sum.
+func buildMigrationFS(t *testing.T, files map[string]string) fs.FS {
+	t.Helper()
+	mem := migrate.OpenMemDir("rebaseline_fixture_" + t.Name())
+	defer func() { _ = mem.Close() }()
+	for name, body := range files {
+		if err := mem.WriteFile(name, []byte(body)); err != nil {
+			t.Fatalf("write fixture %q: %v", name, err)
+		}
+	}
+	entries, err := mem.Files()
+	if err != nil {
+		t.Fatalf("list fixture files: %v", err)
+	}
+	hf, err := migrate.NewHashFile(entries)
+	if err != nil {
+		t.Fatalf("hash fixture: %v", err)
+	}
+	sum, err := hf.MarshalText()
+	if err != nil {
+		t.Fatalf("marshal fixture hash: %v", err)
+	}
+	result := fstest.MapFS{}
+	for name, body := range files {
+		result[name] = &fstest.MapFile{Data: []byte(body)}
+	}
+	result["atlas.sum"] = &fstest.MapFile{Data: sum}
+	return result
+}
+
 // openTestPool opens a pgxpool.Pool from a DSN for testing.
 func openTestPool(t *testing.T, dsn string) (*pgxpool.Pool, error) {
 	t.Helper()
@@ -279,9 +326,10 @@ func TestRebaseline_NoSchemaExecution(t *testing.T) {
 	}
 }
 
-// TestRebaseline_MissingHistory rejects rebaseline when the history table
-// does not exist (empty value preserves current behavior).
-func TestRebaseline_MissingHistory(t *testing.T) {
+// TestRebaseline_FreshHistory verifies that a fresh database with the flag set
+// falls through to normal migration, applies the baseline SQL, and records a
+// marker so a restart does not attempt a rebaseline.
+func TestRebaseline_FreshHistory(t *testing.T) {
 	env := startRebaselinePostgres(t)
 	defer env.cleanup()
 	ctx := context.Background()
@@ -289,24 +337,111 @@ func TestRebaseline_MissingHistory(t *testing.T) {
 	defer db.Close()
 	dirFS := loadRebaselineDir(t)
 
-	// Do NOT seed history or create the revisions table.
 	pool, err := openTestPool(t, env.dsn)
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}
 	migrator := NewMigrator(dirFS)
-	err = runMigrations(ctx, pool, migrator, "rebaseline-missing", "public", rebaselineVersion)
-	if err == nil {
-		t.Fatal("expected error for missing history, got nil")
-	}
-	if !strings.Contains(err.Error(), "rebaseline") {
-		t.Errorf("expected rebaseline error, got: %v", err)
+	if err := runMigrations(ctx, pool, migrator, "rebaseline-fresh", "public", rebaselineVersion); err != nil {
+		t.Fatalf("fresh boot with rebaseline flag: %v", err)
 	}
 
-	// Assert: no backup table was created.
-	backups := listBackupTables(t, db)
-	if len(backups) != 0 {
-		t.Errorf("expected 0 backup tables, got %d", len(backups))
+	if !tableExists(t, db, "migration_sentinel") {
+		t.Fatal("expected baseline SQL to run on a fresh database")
+	}
+	if countRevisions(t, db) != 1 {
+		t.Fatalf("expected 1 revision after fresh migration, got %d", countRevisions(t, db))
+	}
+	if len(listBackupTables(t, db)) != 0 {
+		t.Fatal("fresh database must not create a backup table")
+	}
+	if backup, ok := markerBackup(t, db, rebaselineVersion); !ok || backup != "" {
+		t.Fatalf("expected fresh marker with empty backup, got %q (exists=%v)", backup, ok)
+	}
+
+	// A restart with the flag still set must not rebaseline or re-execute SQL.
+	if err := runMigrations(ctx, pool, migrator, "rebaseline-fresh-restart", "public", rebaselineVersion); err != nil {
+		t.Fatalf("fresh restart with rebaseline flag: %v", err)
+	}
+	if len(listBackupTables(t, db)) != 0 {
+		t.Fatal("fresh restart must not create a backup table")
+	}
+	if countRevisions(t, db) != 1 {
+		t.Fatalf("expected 1 revision after restart, got %d", countRevisions(t, db))
+	}
+}
+
+// TestRebaseline_EmptyHistory verifies that an existing but empty history
+// table is treated as fresh.
+func TestRebaseline_EmptyHistory(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+	dirFS := loadRebaselineDir(t)
+
+	if _, err := db.ExecContext(ctx, createRevTable); err != nil {
+		t.Fatalf("create revisions table: %v", err)
+	}
+
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	migrator := NewMigrator(dirFS)
+	if err := runMigrations(ctx, pool, migrator, "rebaseline-empty", "public", rebaselineVersion); err != nil {
+		t.Fatalf("empty history with rebaseline flag: %v", err)
+	}
+
+	if !tableExists(t, db, "migration_sentinel") {
+		t.Fatal("expected baseline SQL to run on an empty history")
+	}
+	if countRevisions(t, db) != 1 {
+		t.Fatalf("expected 1 revision after empty-history migration, got %d", countRevisions(t, db))
+	}
+	if len(listBackupTables(t, db)) != 0 {
+		t.Fatal("empty history must not create a backup table")
+	}
+	if backup, ok := markerBackup(t, db, rebaselineVersion); !ok || backup != "" {
+		t.Fatalf("expected fresh marker with empty backup, got %q (exists=%v)", backup, ok)
+	}
+}
+
+// TestRebaseline_FreshMultipleFiles verifies that a fresh database applies all
+// bundled migrations even when the rebaseline flag is set.
+func TestRebaseline_FreshMultipleFiles(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+
+	dirFS := buildMigrationFS(t, map[string]string{
+		rebaselineVersion + "_baseline.sql": "CREATE TABLE migration_sentinel (id INT NOT NULL DEFAULT 1);",
+		"20260201000000_later.sql":          "CREATE TABLE later_sentinel (id INT NOT NULL DEFAULT 1);",
+	})
+
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	migrator := NewMigrator(dirFS)
+	if err := runMigrations(ctx, pool, migrator, "rebaseline-fresh-multi", "public", rebaselineVersion); err != nil {
+		t.Fatalf("fresh multi-file boot: %v", err)
+	}
+
+	if !tableExists(t, db, "migration_sentinel") || !tableExists(t, db, "later_sentinel") {
+		t.Fatal("expected both migration files to run on a fresh database")
+	}
+	if countRevisions(t, db) != 2 {
+		t.Fatalf("expected 2 revisions, got %d", countRevisions(t, db))
+	}
+	if len(listBackupTables(t, db)) != 0 {
+		t.Fatal("fresh multi-file boot must not create a backup table")
+	}
+	if backup, ok := markerBackup(t, db, rebaselineVersion); !ok || backup != "" {
+		t.Fatalf("expected fresh marker with empty backup, got %q (exists=%v)", backup, ok)
 	}
 }
 
@@ -373,6 +508,41 @@ func TestRebaseline_VersionMismatch_FileVersion(t *testing.T) {
 	// Assert: no history changes.
 	if len(listBackupTables(t, db)) != 0 {
 		t.Error("expected no backup tables after file version mismatch")
+	}
+}
+
+// TestRebaseline_SemverOrdering proves that latest-revision selection compares
+// numeric components rather than relying on PostgreSQL text ordering.
+func TestRebaseline_SemverOrdering(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+
+	const version = "1.8.9.11"
+	seedHistory(t, db, "1.8.9.9", version)
+
+	dirFS := buildMigrationFS(t, map[string]string{
+		version + "_baseline.sql": "CREATE TABLE migration_sentinel (id INT NOT NULL DEFAULT 1);",
+	})
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	if err := runMigrations(ctx, pool, NewMigrator(dirFS), "rebaseline-semver", "public", version); err != nil {
+		t.Fatalf("semver rebaseline: %v", err)
+	}
+
+	if len(listBackupTables(t, db)) != 1 {
+		t.Fatalf("expected 1 backup table, got %d", len(listBackupTables(t, db)))
+	}
+	var active string
+	if err := db.QueryRow(`SELECT version FROM atlas_schema_revisions`).Scan(&active); err != nil {
+		t.Fatalf("read active revision: %v", err)
+	}
+	if active != version {
+		t.Fatalf("expected active version %q, got %q", version, active)
 	}
 }
 
@@ -592,8 +762,134 @@ func TestRebaseline_DisabledNormalMigration(t *testing.T) {
 	}
 }
 
-// TestRebaseline_RepeatedRun verifies that two valid enabled calls create
-// two distinct backup tables and one active baseline row.
+// TestRebaseline_NormalStartupAfterRebaseline verifies that a normal startup
+// with the flag removed accepts the baseline revision and does not re-execute
+// the baseline SQL.
+func TestRebaseline_NormalStartupAfterRebaseline(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+	dirFS := loadRebaselineDir(t)
+
+	seedHistory(t, db, "20251201000000", rebaselineVersion)
+
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	migrator := NewMigrator(dirFS)
+	if err := runMigrations(ctx, pool, migrator, "rebaseline-then-normal-1", "public", rebaselineVersion); err != nil {
+		t.Fatalf("rebaseline: %v", err)
+	}
+	if tableExists(t, db, "migration_sentinel") {
+		t.Fatal("rebaseline must not execute baseline SQL")
+	}
+
+	if err := runMigrations(ctx, pool, migrator, "rebaseline-then-normal-2", "public", ""); err != nil {
+		t.Fatalf("normal startup after rebaseline: %v", err)
+	}
+	if tableExists(t, db, "migration_sentinel") {
+		t.Fatal("normal startup must accept the baseline revision without re-executing SQL")
+	}
+	if countRevisions(t, db) != 1 {
+		t.Fatalf("expected 1 active revision, got %d", countRevisions(t, db))
+	}
+}
+
+// TestRebaseline_MarkerSurvivesNewMigrations verifies that a permanently
+// enabled flag skips the rebaseline branch and applies later migrations.
+func TestRebaseline_MarkerSurvivesNewMigrations(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+
+	seedHistory(t, db, "20251201000000", rebaselineVersion)
+
+	// Initial rebaseline with the single baseline file.
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	oneFile := loadRebaselineDir(t)
+	baselineSQL := "CREATE TABLE migration_sentinel (id INT NOT NULL DEFAULT 1);"
+	if err := runMigrations(ctx, pool, NewMigrator(oneFile), "rebaseline-before-later", "public", rebaselineVersion); err != nil {
+		t.Fatalf("initial rebaseline: %v", err)
+	}
+	backupBefore, ok := markerBackup(t, db, rebaselineVersion)
+	if !ok {
+		t.Fatal("expected rebaseline marker")
+	}
+
+	// Add a later migration while keeping the flag enabled.
+	multiFS := buildMigrationFS(t, map[string]string{
+		rebaselineVersion + "_baseline.sql": baselineSQL,
+		"20260201000000_later.sql":          "CREATE TABLE later_sentinel (id INT NOT NULL DEFAULT 1);",
+	})
+	if err := runMigrations(ctx, pool, NewMigrator(multiFS), "rebaseline-with-later", "public", rebaselineVersion); err != nil {
+		t.Fatalf("startup with later migration: %v", err)
+	}
+
+	if tableExists(t, db, "migration_sentinel") {
+		t.Fatal("baseline SQL must not run after rebaseline")
+	}
+	if !tableExists(t, db, "later_sentinel") {
+		t.Fatal("later migration should have been applied")
+	}
+	if countRevisions(t, db) != 2 {
+		t.Fatalf("expected 2 revisions, got %d", countRevisions(t, db))
+	}
+	if len(listBackupTables(t, db)) != 1 {
+		t.Fatalf("expected 1 backup table, got %d", len(listBackupTables(t, db)))
+	}
+	if backupAfter, ok := markerBackup(t, db, rebaselineVersion); !ok || backupAfter != backupBefore {
+		t.Fatalf("marker changed after later migration: before=%q after=%q (exists=%v)", backupBefore, backupAfter, ok)
+	}
+}
+
+// TestRebaseline_MarkerInconsistent rejects a marker that has no matching
+// active revision.
+func TestRebaseline_MarkerInconsistent(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+	dirFS := loadRebaselineDir(t)
+
+	seedHistory(t, db, "20251201000000")
+
+	if _, err := db.ExecContext(ctx, createRebaselineMarkerTable); err != nil {
+		t.Fatalf("create marker table: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO `+quoteIdent(rebaselineMarkerTable)+` (version, backup_table) VALUES ($1, $2)`,
+		rebaselineVersion, "atlas_schema_revisions_backup_missing",
+	); err != nil {
+		t.Fatalf("insert marker: %v", err)
+	}
+
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	err = runMigrations(ctx, pool, NewMigrator(dirFS), "rebaseline-marker-inconsistent", "public", rebaselineVersion)
+	if err == nil {
+		t.Fatal("expected marker inconsistency error, got nil")
+	}
+	if !strings.Contains(err.Error(), "marker") {
+		t.Errorf("expected marker error, got: %v", err)
+	}
+	if len(listBackupTables(t, db)) != 0 {
+		t.Fatal("marker inconsistency must not create a backup")
+	}
+}
+
+// TestRebaseline_RepeatedRun verifies that a second enabled call is a no-op:
+// one backup table, one active baseline row, and one marker row.
 func TestRebaseline_RepeatedRun(t *testing.T) {
 	env := startRebaselinePostgres(t)
 	defer env.cleanup()
@@ -614,10 +910,7 @@ func TestRebaseline_RepeatedRun(t *testing.T) {
 		t.Fatalf("first rebaseline: %v", err)
 	}
 
-	// Brief sleep to ensure distinct timestamps.
-	time.Sleep(10 * time.Millisecond)
-
-	// Second rebaseline (the active table now has one baseline row matching the version).
+	// Second enabled run must see the marker and skip the swap.
 	pool2, err := openTestPool(t, env.dsn)
 	if err != nil {
 		t.Fatalf("open pool 2: %v", err)
@@ -627,15 +920,15 @@ func TestRebaseline_RepeatedRun(t *testing.T) {
 		t.Fatalf("second rebaseline: %v", err)
 	}
 
-	// Assert: exactly two backup tables.
+	// Assert: exactly one backup table.
 	backups := listBackupTables(t, db)
-	if len(backups) != 2 {
-		t.Fatalf("expected 2 backup tables, got %d: %v", len(backups), backups)
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 backup table, got %d: %v", len(backups), backups)
 	}
-	// Backups should be distinct (different timestamps).
-	sort.Strings(backups)
-	if backups[0] == backups[1] {
-		t.Error("backup tables should have distinct names")
+
+	// Assert: the marker points at that backup.
+	if backup, ok := markerBackup(t, db, rebaselineVersion); !ok || backup != backups[0] {
+		t.Fatalf("expected marker backup %q, got %q (exists=%v)", backups[0], backup, ok)
 	}
 
 	// Assert: active table has exactly one baseline row.
@@ -645,7 +938,8 @@ func TestRebaseline_RepeatedRun(t *testing.T) {
 }
 
 // TestRebaseline_ConcurrentCalls verifies that two concurrent rebaseline
-// callers serialize through the advisory lock without deadlock or data loss.
+// callers serialize through the advisory lock, both succeed, and only one
+// backup table is created.
 func TestRebaseline_ConcurrentCalls(t *testing.T) {
 	env := startRebaselinePostgres(t)
 	defer env.cleanup()
@@ -674,22 +968,16 @@ func TestRebaseline_ConcurrentCalls(t *testing.T) {
 	}
 	wg.Wait()
 
-	// At least one must succeed. The second may succeed or fail
-	// (depending on timing), but neither should deadlock.
-	successCount := 0
-	for _, err := range errs {
-		if err == nil {
-			successCount++
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent caller %d failed: %v", i, err)
 		}
 	}
-	if successCount == 0 {
-		t.Fatalf("expected at least one concurrent rebaseline to succeed, both failed: %v, %v", errs[0], errs[1])
-	}
 
-	// Assert: at least one backup table exists.
+	// Assert: the second caller saw the marker and did not create a backup.
 	backups := listBackupTables(t, db)
-	if len(backups) < 1 {
-		t.Fatalf("expected at least 1 backup table, got %d", len(backups))
+	if len(backups) != 1 {
+		t.Fatalf("expected exactly 1 backup table, got %d: %v", len(backups), backups)
 	}
 
 	// Assert: no deadlock occurred (test completing proves this).

@@ -21,22 +21,32 @@ OpenPool(ctx, dbcfg, migrator)
          │
          └── Standard postgres:// URL → pgxpool.New()
     │
-    └── runMigrations(ctx, pool, migrator)
+    └── runMigrations(ctx, pool, migrator, key, schema, rebaseline)
          ├── Set search_path to MigrationSchema (default: "public")
-         ├── Open Atlas postgres driver
+         ├── Open Atlas postgres driver (on pinned connection)
          ├── Load migration files from embed.FS into Atlas MemDir
          │    └── Duplicate version prefix detection (clear error)
          ├── Acquire PostgreSQL advisory lock (key: 773492011, 30s timeout)
+         │    └── Pinned *sql.Conn for session-level lock ownership
+         ├── Rebaseline branch (when DB_REBASELINE_LAST_MIGRATION is set)
+         │    ├── Validate migration dir checksum
+         │    ├── Require exactly 1 migration file matching configured version
+         │    ├── Validate latest history revision matches and is complete
+         │    ├── Atomic: rename old table → backup, rename pkey index
+         │    ├── Atomic: create fresh table, write baseline revision
+         │    └── Return (migration SQL never executes)
          ├── pgRevisions (custom RevisionReadWriter backed by atlas_schema_revisions)
-         ├── Optional baseline (IsBaseline predicate → mark first migration as applied)
-         │    └── Non-baseline path: WithAllowDirty(true)
-         └── Execute pending migrations (non-linear order)
+         └── Execute pending migrations (non-linear order, WithAllowDirty)
 ```
 
 ## Components
 
 ### `DBConfig` (`dbconfig.go`)
-Database connection parameters with `env` struct tags (prefix `DB_`). `ResolveURL()` expands a URL template with credential placeholders. `IsEmbeddedPostgres()` and `IsTestContainer()` detect special connection modes. Implements `slog.LogValuer` (password redacted).
+Database connection parameters populated by the consuming service, typically
+from its appconfig layer. The library does not read environment variables.
+`ResolveURL()` expands a URL template with credential placeholders.
+`IsEmbeddedPostgres()` and `IsTestContainer()` detect special connection modes.
+Implements `slog.LogValuer` (password redacted).
 
 ### `OpenPool` / `OpenPoolWithKey` (`pool.go`)
 Process-wide singleton pool (or keyed pools for multi-database setups). Double-checked locking on a global map. Pool creation flow via `createPool`: connect → migrate → cache on success. On migration failure, the pool is closed and the error propagated — the pool is **not** cached (all-or-nothing). Uses pgxpool defaults (MaxConns = `runtime.NumCPU()`); consumers needing custom pool sizing should configure `pgxpool.Config` directly.
@@ -57,11 +67,11 @@ Low-level connection function. Detects three special URL prefixes:
 
 ### `Migrator` / `runMigrations` (`migrate.go`)
 Atlas-based migration runner:
-- **`Migrator`** — bundles `fs.FS` (migration files) with a caller-supplied `IsBaseline` predicate. Constructed via `NewMigrator(migrationFiles fs.FS, isBaseline func(ctx, pool) bool)`. A nil `isBaseline` disables baseline detection.
+- **`Migrator`** — bundles `fs.FS` (migration files). Constructed via `NewMigrator(migrationFiles fs.FS)`.
 - **Advisory lock** — `pg_try_advisory_lock(773492011)` with 500ms polling, 30s max wait.
 - **`pgRevisions`** — custom `RevisionReadWriter` backed by `atlas_schema_revisions` table (auto-created).
 - **`embedDir`** — loads `fs.FS` into an Atlas `MemDir`, detects duplicate version prefixes.
-- **Baseline** — when `IsBaseline` returns true, the first migration is recorded without executing SQL.
+- **Rebaseline** — when `DBConfig.RebaselineLastMigration` is non-empty, checks the lifecycle marker, falls through for fresh/empty history, or replaces a non-empty history with one baseline revision. See [Rebaseline Operation](#rebaseline-operation) below, the [ADR](../docs/adr-postgres-rebaseline.md), and the [operator guide](../docs/guide/postgres-rebaseline.md).
 
 ### Graceful Shutdown (`pool.go`)
 `init()` launches `gracefulShutdown()` goroutine. Consuming apps MUST call
@@ -87,7 +97,11 @@ already-closed key is a no-op for `ClosePoolWithKey`).
 
 ## Configuration
 
-| Env Var (with `DB_` prefix) | Default | Description |
+The keys below are conventional consuming-service appconfig/env names. The
+library does not read them; map them to `DBConfig` fields in the service's
+configuration layer.
+
+| Conventional key | Default | Description |
 |---|---|---|
 | `HOST` | `localhost` | PostgreSQL host |
 | `PORT` | `5432` | PostgreSQL port |
@@ -95,8 +109,48 @@ already-closed key is a no-op for `ClosePoolWithKey`).
 | `PASSWORD` | — | PostgreSQL password |
 | `NAME` | — | Database name |
 | `CLOUD_SQL_INSTANCE` | — | Cloud SQL instance (`project:region:instance`) |
-| `MIGRATION_SCHEMA` | `public` | PostgreSQL search_path for migrations |
+| `MIGRATION_SCHEMA` | set explicitly; commonly `public` | PostgreSQL search_path for migrations |
+| `REBASELINE_LAST_MIGRATION` | — (empty) | Enables the guarded rebaseline; set to the last applied migration version. May remain set after completion. |
 | `URL_TEMPLATE` | `postgres:tc://[username]:[password]@[host]:[port]/[database_name]` | Connection URL template |
+
+### Rebaseline Operation
+
+When `DBConfig.RebaselineLastMigration` is non-empty (services typically map
+`DB_REBASELINE_LAST_MIGRATION` to it), `runMigrations` checks the migration
+lifecycle before doing any work:
+
+1. **Marker exists for the version** → validate the active revision and skip rebaseline; normal migrations continue.
+2. **History absent or empty** → treat as fresh; run normal migrations, then record a fresh marker.
+3. **History non-empty, no marker row, any revision older than the target or no marker table** → validate and perform the atomic rebaseline.
+4. **History non-empty, no marker row, marker table exists, only the target or later revisions** → treat as a completed fresh bootstrap; record the missing marker.
+
+The marker table `atlas_schema_revisions_rebaseline` stores `(version, backup_table, applied_at)`. An empty `backup_table` means a fresh bootstrap. The marker table is created before a fresh migration starts. The marker is written inside the history-swap transaction, or after a successful fresh migration. If a fresh marker insert fails after migration succeeds, the next start finds the marker table with no row and records the missing marker.
+
+**Rebaseline preconditions** (all checked before any persistent change):
+1. Migration directory checksum is valid (`atlas.sum` matches files).
+2. Exactly one versioned `.sql` migration file exists in the directory. This applies only to the first rebaseline of a non-empty history.
+3. The migration file version matches the configured `RebaselineLastMigration`.
+4. The `atlas_schema_revisions` table exists and is non-empty.
+5. The highest revision version matches the configured version. The supported format is numeric dot-separated versions: zero-padded timestamps and numeric semver-like values. Prerelease and build suffixes are not supported.
+6. The highest revision is fully applied (`applied == total`) with no error.
+7. The `atlas.sum` entry for the file exists and has a non-empty hash.
+
+If any precondition fails, a clear error is returned before any history change. A non-empty history with no marker fails closed; a fresh or empty history intentionally falls through to normal migration.
+
+**Atomic operation** (single PostgreSQL transaction):
+1. Rename `atlas_schema_revisions` → `atlas_schema_revisions_backup_<timestamp>`.
+2. Rename `atlas_schema_revisions_pkey` → `<backup_table>_pkey`.
+3. Create a fresh `atlas_schema_revisions` table.
+4. Write one baseline revision (`RevisionTypeBaseline`) for the migration file.
+5. Write the rebaseline marker.
+
+**Backup format:** `atlas_schema_revisions_backup_YYYYMMDDTHHMMSSnnnnnnnnnZ` (UTC nanosecond timestamp). The backup retains all old revision rows and the renamed primary-key index.
+
+**Idempotency:** Repeated or concurrent enabled starts validate the marker and skip the swap. At most one backup is created for a given configured version. The flag may remain enabled while later migrations are added; the marker is inert after completion.
+
+**Recovery:** Automatic only for a missing marker after a completed fresh bootstrap. A fresh multi-file bootstrap that fails a later migration is not automatically recovered; unset the flag, fix and retry the failed migration normally, then re-enable the flag. History restore is manual. The library does not restore, retain, or delete backups. Schema drift detection, backup restoration, and backup retention remain outside the library. Deleting or truncating the active history while a marker exists is an inconsistency error.
+
+**Required privileges:** The database user must own the `atlas_schema_revisions` table or have `ALTER` privilege on it, plus `CREATE TABLE` in the target schema for both the history and marker tables. This is in addition to whatever privileges normal migrations require.
 
 ### Special URL prefixes
 - `postgres:embedded:?datapath=/tmp/pgdata&user=dev&password=dev_only&name=mydb` (local dev only — never use weak credentials for real data)

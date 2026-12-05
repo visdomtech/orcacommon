@@ -189,6 +189,36 @@ func TestRepeatableMigrations_RebaselineFreshAndExisting(t *testing.T) {
 	})
 }
 
+func TestRepeatableMigrations_OpenPool(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+
+	files := map[string]string{
+		"20260101000000_create_demo.sql": "CREATE TABLE openpool_demo (id int);",
+		"R__a_view.sql":                  "CREATE VIEW openpool_view AS SELECT id FROM openpool_demo;",
+	}
+	key := "repeatable-openpool"
+	cfg := DBConfig{
+		MigrationSchema:     "public",
+		DatabaseURLTemplate: env.dsn,
+	}
+	if _, err := OpenPoolWithKey(ctx, cfg, NewMigrator(buildMigrationFS(t, files)), key); err != nil {
+		t.Fatalf("OpenPoolWithKey with repeatables: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = ClosePoolWithKey(context.Background(), key)
+	})
+	if count := repeatableTrackingCount(t, db, "public"); count != 1 {
+		t.Fatalf("openpool tracking rows = %d, want 1", count)
+	}
+	if !relationExists(t, db, "public.openpool_view") {
+		t.Fatal("OpenPoolWithKey did not apply the repeatable")
+	}
+}
+
 func TestRepeatableMigrations_SearchPath(t *testing.T) {
 	env := startRebaselinePostgres(t)
 	defer env.cleanup()
@@ -209,6 +239,7 @@ CREATE TABLE repeatable_schema.repeatable_demo (id int);
 SET search_path TO repeatable_schema;
 CREATE VIEW repeatable_view AS SELECT id FROM repeatable_demo;
 `,
+		"R__b_public_view.sql": "CREATE VIEW repeatable_public_view AS SELECT id FROM repeatable_schema.repeatable_demo;",
 	}
 	if err := runRepeatableSource(t, ctx, pool, files, "repeatable-search-path", "public", ""); err != nil {
 		t.Fatalf("repeatable with changed search_path: %v", err)
@@ -219,10 +250,16 @@ CREATE VIEW repeatable_view AS SELECT id FROM repeatable_demo;
 	if relationExists(t, db, "repeatable_schema.orcacommon_repeatable_migrations") {
 		t.Fatal("tracking table leaked into the repeatable SQL schema")
 	}
-	if count := repeatableTrackingCount(t, db, "public"); count != 1 {
-		t.Fatalf("search_path tracking rows = %d, want 1", count)
+	if count := repeatableTrackingCount(t, db, "public"); count != 2 {
+		t.Fatalf("search_path tracking rows = %d, want 2", count)
 	}
 	if !relationExists(t, db, "repeatable_schema.repeatable_view") {
 		t.Fatal("repeatable view was not created")
+	}
+	if !relationExists(t, db, "public.repeatable_public_view") {
+		t.Fatal("search_path was not restored before the next repeatable")
+	}
+	if relationExists(t, db, "repeatable_schema.repeatable_public_view") {
+		t.Fatal("next repeatable ran in the previous file's search_path")
 	}
 }

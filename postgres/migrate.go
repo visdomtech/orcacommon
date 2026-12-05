@@ -97,34 +97,9 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 
 	freshBootstrap := false
 	if rebaseline != "" {
-		applied, err := rebaselineAlreadyApplied(ctx, conn, schema, rebaseline)
+		freshBootstrap, err = resolveRebaseline(ctx, conn, dir, schema, rebaseline)
 		if err != nil {
 			return err
-		}
-		if applied {
-			slog.InfoContext(ctx, "atlas migration: rebaseline already applied; continuing normal migration",
-				"version", rebaseline)
-		} else {
-			state, err := readRevisionHistoryState(ctx, conn, schema)
-			if err != nil {
-				return err
-			}
-			switch state {
-			case revisionHistoryAbsent:
-				slog.InfoContext(ctx, "atlas migration: history absent; treating as fresh",
-					"version", rebaseline)
-			case revisionHistoryEmpty:
-				slog.WarnContext(ctx, "atlas migration: history table is empty; treating as fresh",
-					"version", rebaseline)
-			case revisionHistoryPresent:
-				return doRebaseline(ctx, conn, dir, rebaseline, schema)
-			}
-			if ok, err := migrationDirHasVersion(dir, rebaseline); err != nil {
-				return fmt.Errorf("migrate: rebaseline: inspect migration files: %w", err)
-			} else if !ok {
-				return fmt.Errorf("migrate: rebaseline: configured version %q is not present in migration files", rebaseline)
-			}
-			freshBootstrap = true
 		}
 	}
 
@@ -140,6 +115,45 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 		}
 	}
 	return nil
+}
+
+// resolveRebaseline validates an existing marker, performs the rebaseline for a
+// non-empty history, or reports that the normal migration path should run on a
+// fresh history and record a fresh marker.
+func resolveRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, schema string, version string) (bool, error) {
+	applied, err := rebaselineAlreadyApplied(ctx, conn, schema, version)
+	if err != nil {
+		return false, err
+	}
+	if applied {
+		slog.InfoContext(ctx, "atlas migration: rebaseline already applied; continuing normal migration",
+			"version", version)
+		return false, nil
+	}
+
+	state, err := readRevisionHistoryState(ctx, conn, schema)
+	if err != nil {
+		return false, err
+	}
+	switch state {
+	case revisionHistoryAbsent:
+		slog.InfoContext(ctx, "atlas migration: history absent; treating as fresh",
+			"version", version)
+	case revisionHistoryEmpty:
+		slog.WarnContext(ctx, "atlas migration: history table is empty; treating as fresh",
+			"version", version)
+	default:
+		return false, doRebaseline(ctx, conn, dir, version, schema)
+	}
+
+	ok, err := migrationDirHasVersion(dir, version)
+	if err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: inspect migration files: %w", err)
+	}
+	if !ok {
+		return false, fmt.Errorf("migrate: rebaseline: configured version %q is not present in migration files", version)
+	}
+	return true, nil
 }
 
 // applyMigrations opens the Atlas driver on the pinned connection and executes
@@ -271,26 +285,18 @@ func rebaselineAlreadyApplied(ctx context.Context, conn *sql.Conn, schema string
 		return false, fmt.Errorf("migrate: rebaseline: marker exists for version %q but atlas_schema_revisions is missing", version)
 	}
 
-	var (
-		applied  int
-		total    int
-		revError string
-	)
-	err = conn.QueryRowContext(ctx,
-		`SELECT applied, total, error FROM atlas_schema_revisions WHERE version = $1`,
-		version,
-	).Scan(&applied, &total, &revError)
-	if errors.Is(err, sql.ErrNoRows) {
+	rev, err := newPGRevisions(conn).ReadRevision(ctx, version)
+	if errors.Is(err, migrate.ErrRevisionNotExist) {
 		return false, fmt.Errorf("migrate: rebaseline: marker exists for version %q but active history has no matching revision", version)
 	}
 	if err != nil {
 		return false, fmt.Errorf("migrate: rebaseline: read revision for marker: %w", err)
 	}
-	if applied != total {
-		return false, fmt.Errorf("migrate: rebaseline: marker version %q is partially applied (applied=%d, total=%d)", version, applied, total)
+	if rev.Applied != rev.Total {
+		return false, fmt.Errorf("migrate: rebaseline: marker version %q is partially applied (applied=%d, total=%d)", version, rev.Applied, rev.Total)
 	}
-	if revError != "" {
-		return false, fmt.Errorf("migrate: rebaseline: marker version %q has error: %s", version, revError)
+	if rev.Error != "" {
+		return false, fmt.Errorf("migrate: rebaseline: marker version %q has error: %s", version, rev.Error)
 	}
 
 	slog.InfoContext(ctx, "atlas migration: rebaseline marker validated",
@@ -639,18 +645,18 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 	}
 
 	// 5-6. Read the latest revision and validate preconditions.
-	latestVersion, applied, total, revError, err := latestRevision(ctx, conn)
+	latest, err := latestRevision(ctx, conn)
 	if err != nil {
 		return err
 	}
-	if latestVersion != version {
-		return fmt.Errorf("migrate: rebaseline: latest history version %q does not match configured version %q", latestVersion, version)
+	if latest.Version != version {
+		return fmt.Errorf("migrate: rebaseline: latest history version %q does not match configured version %q", latest.Version, version)
 	}
-	if applied != total {
-		return fmt.Errorf("migrate: rebaseline: latest revision %q is partially applied (applied=%d, total=%d)", latestVersion, applied, total)
+	if latest.Applied != latest.Total {
+		return fmt.Errorf("migrate: rebaseline: latest revision %q is partially applied (applied=%d, total=%d)", latest.Version, latest.Applied, latest.Total)
 	}
-	if revError != "" {
-		return fmt.Errorf("migrate: rebaseline: latest revision %q has error: %s", latestVersion, revError)
+	if latest.Error != "" {
+		return fmt.Errorf("migrate: rebaseline: latest revision %q has error: %s", latest.Version, latest.Error)
 	}
 
 	// --- Begin atomic operation ---
@@ -735,19 +741,16 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 // latestRevision returns the highest revision in atlas_schema_revisions using
 // compareVersions. Reading all rows avoids PostgreSQL text ordering, which
 // misorders semver-like versions such as 1.8.9.9 and 1.8.9.11.
-func latestRevision(ctx context.Context, conn *sql.Conn) (string, int, int, string, error) {
+func latestRevision(ctx context.Context, conn *sql.Conn) (*migrate.Revision, error) {
 	rows, err := conn.QueryContext(ctx, `SELECT version, applied, total, error FROM atlas_schema_revisions`)
 	if err != nil {
-		return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: read history revisions: %w", err)
+		return nil, fmt.Errorf("migrate: rebaseline: read history revisions: %w", err)
 	}
 	defer rows.Close()
 
 	var (
-		latestVersion string
-		latestApplied int
-		latestTotal   int
-		latestError   string
-		found         bool
+		latest *migrate.Revision
+		found  bool
 	)
 	for rows.Next() {
 		var (
@@ -757,23 +760,25 @@ func latestRevision(ctx context.Context, conn *sql.Conn) (string, int, int, stri
 			revErr  string
 		)
 		if err := rows.Scan(&version, &applied, &total, &revErr); err != nil {
-			return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: scan history revision: %w", err)
+			return nil, fmt.Errorf("migrate: rebaseline: scan history revision: %w", err)
 		}
-		if !found || compareVersions(version, latestVersion) > 0 {
-			latestVersion = version
-			latestApplied = applied
-			latestTotal = total
-			latestError = revErr
+		if !found || compareVersions(version, latest.Version) > 0 {
+			latest = &migrate.Revision{
+				Version: version,
+				Applied: applied,
+				Total:   total,
+				Error:   revErr,
+			}
 			found = true
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: iterate history revisions: %w", err)
+		return nil, fmt.Errorf("migrate: rebaseline: iterate history revisions: %w", err)
 	}
 	if !found {
-		return "", 0, 0, "", fmt.Errorf("migrate: rebaseline: atlas_schema_revisions table exists but contains no rows")
+		return nil, fmt.Errorf("migrate: rebaseline: atlas_schema_revisions table exists but contains no rows")
 	}
-	return latestVersion, latestApplied, latestTotal, latestError, nil
+	return latest, nil
 }
 
 // compareVersions orders dot-separated versions. Numeric components are

@@ -6,6 +6,8 @@
 
 **Deciders:** Architecture team
 
+**Operator guide:** [PostgreSQL Repeatable Migrations Guide](guide/postgres-repeatable-migrations.md)
+
 ## Context
 
 The `postgres` package uses Atlas to apply versioned migrations from an

@@ -84,7 +84,9 @@ Atlas-based migration runner:
 A repeatable migration is a root-level `R__description.sql` file. No consumer
 configuration or new entry point is required; `NewMigrator` and `OpenPool`
 remain unchanged. See the [ADR](../docs/adr-postgres-repeatable-migrations.md)
-for the design and rejected alternatives.
+for the design and rejected alternatives, and the
+[operator guide](../docs/guide/postgres-repeatable-migrations.md) for setup,
+ordering, verification, and recovery.
 
 - **Discovery:** only exact `R__` prefix and `.sql` suffix names are repeatable. `R__.sql` is rejected. Case-sensitive.
 - **Checksum:** lowercase SHA-256 of the file's own bytes. It is independent of Atlas per-file hashes, so a versioned-file change does not rerun an unchanged repeatable.

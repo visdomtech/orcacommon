@@ -1,19 +1,18 @@
-//go:build integration
+//go:build e2e
 
-package ephemeralauth
+package turnstile
 
 import (
 	"context"
 	"slices"
 	"testing"
+
+	"github.com/visdomtech/orcacommon/ephemeralauth"
 )
 
-// TestTurnstileIntegration_AlwaysPass verifies that the always-pass dummy
-// secret returns success: true against the real Cloudflare siteverify endpoint.
 func TestTurnstileIntegration_AlwaysPass(t *testing.T) {
-	tv := NewTurnstileVerifier(TurnstileTestAlwaysPassSecret)
+	tv := ephemeralauth.NewTurnstileVerifier(ephemeralauth.TurnstileTestAlwaysPassSecret)
 
-	// The always-pass secret accepts any non-empty token.
 	ok, err := tv.Verify(context.Background(), "test-token-for-always-pass", "")
 	if err != nil {
 		t.Fatalf("Verify() error: %v", err)
@@ -23,10 +22,8 @@ func TestTurnstileIntegration_AlwaysPass(t *testing.T) {
 	}
 }
 
-// TestTurnstileIntegration_AlwaysFail verifies that the always-fail dummy
-// secret returns success: false against the real Cloudflare siteverify endpoint.
 func TestTurnstileIntegration_AlwaysFail(t *testing.T) {
-	tv := NewTurnstileVerifier(TurnstileTestAlwaysFailSecret)
+	tv := ephemeralauth.NewTurnstileVerifier(ephemeralauth.TurnstileTestAlwaysFailSecret)
 
 	ok, err := tv.Verify(context.Background(), "test-token-for-always-fail", "")
 	if err != nil {
@@ -37,11 +34,8 @@ func TestTurnstileIntegration_AlwaysFail(t *testing.T) {
 	}
 }
 
-// TestTurnstileIntegration_TokenExpired verifies that the token-expired dummy
-// secret returns error codes including "timeout-or-duplicate" when verified
-// against the real Cloudflare siteverify endpoint.
 func TestTurnstileIntegration_TokenExpired(t *testing.T) {
-	tv := NewTurnstileVerifier(TurnstileTestTokenExpiredSecret)
+	tv := ephemeralauth.NewTurnstileVerifier(ephemeralauth.TurnstileTestTokenExpiredSecret)
 
 	result, err := tv.VerifyWithDetails(context.Background(), "test-token-for-expired", "")
 	if err != nil {

@@ -67,6 +67,10 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 	if err != nil {
 		return fmt.Errorf("migrate: open migration dir: %w", err)
 	}
+	dir, repeatables, err := splitMigrationDir(dir)
+	if err != nil {
+		return err
+	}
 
 	// Pin a dedicated connection for advisory lock ownership and (when
 	// enabled) the rebaseline transaction. This prevents the lock from
@@ -79,8 +83,8 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 
 	// Set search_path on the pinned connection so that atlas and
 	// rebaseline operations target the specified schema.
-	if _, err := conn.ExecContext(ctx, "SET search_path TO "+quoteIdent(schema)); err != nil {
-		return fmt.Errorf("migrate: set search_path to %q: %w", schema, err)
+	if err := setSearchPath(ctx, conn, schema); err != nil {
+		return err
 	}
 	// Reset search_path before returning the connection to the pool so
 	// that subsequent borrowers do not inherit the modified session state.
@@ -111,10 +115,18 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 	if err := applyMigrations(ctx, conn, dir); err != nil {
 		return err
 	}
+	if err := applyRepeatableMigrations(ctx, conn, schema, repeatables); err != nil {
+		return err
+	}
 
 	// Record the fresh bootstrap only after migration succeeds. This keeps a
 	// retry from treating a partially applied fresh database as baselined.
 	if freshBootstrap {
+		// Repeatable or versioned SQL may leave search_path changed; the
+		// history lookup below must target the configured migration schema.
+		if err := setSearchPath(ctx, conn, schema); err != nil {
+			return err
+		}
 		if err := recordFreshRebaseline(ctx, conn, rebaseline); err != nil {
 			return err
 		}
@@ -434,20 +446,24 @@ func embedDir(fsys fs.FS, key string) (migrate.Dir, error) {
 			continue
 		}
 		name := e.Name()
-		// Guard against duplicate migration versions. Two .sql files sharing
-		// the same version prefix cause an opaque runtime panic inside the
-		// Atlas executor (index out of range on PartialHashes). Catch this
-		// early with a clear error instead.
+		// Repeatable files have no Atlas version; leave them out of the
+		// duplicate-version guard so multiple R__ files are valid.
 		if strings.HasSuffix(name, ".sql") {
-			if ver := versionPrefix(name); ver != "" {
-				if prev, ok := seen[ver]; ok {
-					return nil, fmt.Errorf(
-						"migrate: duplicate migration version %q: files %q and %q share the same version prefix "+
-							"(Atlas versions must be unique; rename one file to a different timestamp)",
-						ver, prev, name,
-					)
+			_, repeatable, err := repeatableDescription(name)
+			if err != nil {
+				return nil, fmt.Errorf("migrate: repeatable migration name %q: %w", name, err)
+			}
+			if !repeatable {
+				if ver := versionPrefix(name); ver != "" {
+					if prev, ok := seen[ver]; ok {
+						return nil, fmt.Errorf(
+							"migrate: duplicate migration version %q: files %q and %q share the same version prefix "+
+								"(Atlas versions must be unique; rename one file to a different timestamp)",
+							ver, prev, name,
+						)
+					}
+					seen[ver] = name
 				}
-				seen[ver] = name
 			}
 		}
 		data, err := fs.ReadFile(fsys, name)
@@ -647,6 +663,13 @@ func (r *pgRevisions) scanRevision(s scanner) (*migrate.Revision, error) {
 // It doubles any embedded double-quotes and wraps the result in double-quotes.
 func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+func setSearchPath(ctx context.Context, conn *sql.Conn, schema string) error {
+	if _, err := conn.ExecContext(ctx, "SET search_path TO "+quoteIdent(schema)); err != nil {
+		return fmt.Errorf("migrate: set search_path to %q: %w", schema, err)
+	}
+	return nil
 }
 
 // doRebaseline replaces the existing migration history with a single baseline

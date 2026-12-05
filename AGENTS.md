@@ -64,7 +64,7 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * The entire module must compile cleanly (`go build ./...`) before committing.
 * Run tests with the race detector: `go test -race ./...`.
 * **Unit tests:** pure Go, no external deps — `go test -race ./...`
-* **Integration tests:** `postgres/` uses `//go:build integration` tag — run with `go test -race -tags=integration ./postgres/...` (requires Docker for TestContainers). `ephemeralauth/` uses `//go:build integration` tag — run with `go test -race -tags=integration ./ephemeralauth/...` (requires network for live Cloudflare Turnstile API).
+* **E2E tests:** `task e2e:postgres` runs the PostgreSQL suite against one shared TestContainer (requires Docker). `task e2e:turnstile` runs the live Cloudflare Turnstile checks (requires network). `task e2e` runs the full HTTP + PostgreSQL + Turnstile e2e flow.
 * **Platform-guarded tests:** `utils/embedded_pg_test.go` is excluded on Windows via `//go:build !windows`
 
 **Testing discipline:**

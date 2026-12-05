@@ -6,6 +6,14 @@
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 
+## [0.16.0](https://github.com/visdomtech/orcacommon/compare/v0.15.0...v0.16.0) (2026-12-05)
+
+
+### Features
+
+* **postgres:** add RebaselineLastMigration config field and plumbing ([#34](https://github.com/visdomtech/orcacommon/issues/34)) ([5fd6730](https://github.com/visdomtech/orcacommon/commit/5fd67305cd00c1d533382798e2e6b688430e452a))
+* **postgres:** add repeatable SQL migrations ([#45](https://github.com/visdomtech/orcacommon/issues/45)) ([949fcdd](https://github.com/visdomtech/orcacommon/commit/949fcdd244136728a9a8c9a3454bf8151279005d))
+
 ## [0.15.0](https://github.com/visdomtech/orcacommon/compare/v0.14.1...v0.15.0) (2026-12-03)
 
 

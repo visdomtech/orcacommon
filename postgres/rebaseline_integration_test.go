@@ -445,6 +445,77 @@ func TestRebaseline_FreshMultipleFiles(t *testing.T) {
 	}
 }
 
+// TestRebaseline_FreshMarkerFailureRecovery verifies that a fresh multi-file
+// migration which fails to write its marker recovers on the next run. The
+// completed history must not be mistaken for a non-empty history that needs a
+// one-file rebaseline.
+func TestRebaseline_FreshMarkerFailureRecovery(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+
+	dirFS := buildMigrationFS(t, map[string]string{
+		rebaselineVersion + "_baseline.sql": "CREATE TABLE marker_migration_sentinel (id INT NOT NULL DEFAULT 1);",
+		"20260201000000_later.sql":          "CREATE TABLE marker_later_sentinel (id INT NOT NULL DEFAULT 1);",
+	})
+
+	if _, err := db.ExecContext(ctx, createRebaselineMarkerTable); err != nil {
+		t.Fatalf("create marker table: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE OR REPLACE FUNCTION rebaseline_marker_failure() RETURNS trigger AS $$
+		BEGIN
+			RAISE EXCEPTION 'forced marker failure';
+		END;
+		$$ LANGUAGE plpgsql`); err != nil {
+		t.Fatalf("create failure function: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TRIGGER rebaseline_marker_failure_trigger
+		BEFORE INSERT ON atlas_schema_revisions_rebaseline
+		FOR EACH ROW EXECUTE FUNCTION rebaseline_marker_failure()`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	migrator := NewMigrator(dirFS)
+	err = runMigrations(ctx, pool, migrator, "rebaseline-marker-failure", "public", rebaselineVersion)
+	if err == nil {
+		t.Fatal("expected marker failure, got nil")
+	}
+	if !strings.Contains(err.Error(), "marker") {
+		t.Errorf("expected marker error, got: %v", err)
+	}
+	if got := countRevisions(t, db); got != 2 {
+		t.Fatalf("expected both fresh migrations applied, got %d revisions", got)
+	}
+	if _, ok := markerBackup(t, db, rebaselineVersion); ok {
+		t.Fatal("failed marker insert must not leave a marker row")
+	}
+
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER rebaseline_marker_failure_trigger ON atlas_schema_revisions_rebaseline`); err != nil {
+		t.Fatalf("drop failure trigger: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DROP FUNCTION rebaseline_marker_failure()`); err != nil {
+		t.Fatalf("drop failure function: %v", err)
+	}
+
+	if err := runMigrations(ctx, pool, NewMigrator(dirFS), "rebaseline-marker-recovery", "public", rebaselineVersion); err != nil {
+		t.Fatalf("fresh marker recovery: %v", err)
+	}
+	if backup, ok := markerBackup(t, db, rebaselineVersion); !ok || backup != "" {
+		t.Fatalf("expected recovered fresh marker with empty backup, got %q (exists=%v)", backup, ok)
+	}
+	if got := len(listBackupTables(t, db)); got != 0 {
+		t.Fatalf("fresh recovery must not create a backup, got %d", got)
+	}
+}
+
 // TestRebaseline_FreshVersionMissing rejects a fresh boot when the configured
 // version is not present in the migration set, before any SQL runs.
 func TestRebaseline_FreshVersionMissing(t *testing.T) {
@@ -1016,6 +1087,112 @@ func TestRebaseline_ConcurrentCalls(t *testing.T) {
 	}
 
 	// Assert: no deadlock occurred (test completing proves this).
+}
+
+// TestRebaseline_NonPublicSchema verifies that rebaseline uses the configured
+// schema for the history table, the backup table, and the marker table.
+func TestRebaseline_NonPublicSchema(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+
+	const schema = "rebaseline_schema"
+	if _, err := db.ExecContext(ctx, `CREATE SCHEMA `+quoteIdent(schema)); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("open seed connection: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SET search_path TO `+quoteIdent(schema)); err != nil {
+		t.Fatalf("set seed search_path: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, createRevTable); err != nil {
+		t.Fatalf("create schema revisions table: %v", err)
+	}
+	for _, version := range []string{"20251201000000", rebaselineVersion} {
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO atlas_schema_revisions
+				(version, description, type, applied, total, executed_at, execution_time,
+				 error, error_stmt, hash, partial_hashes, operator_version)
+			VALUES ($1, 'migration_' || $1, 2, 1, 1, now(), 0, '', '', 'hash_' || $1, '{}', 'test')`,
+			version,
+		); err != nil {
+			t.Fatalf("seed schema revision %s: %v", version, err)
+		}
+	}
+
+	dirFS := buildMigrationFS(t, map[string]string{
+		rebaselineVersion + "_baseline.sql": "CREATE TABLE rebaseline_sentinel (id INT NOT NULL DEFAULT 1);",
+	})
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	if err := runMigrations(ctx, pool, NewMigrator(dirFS), "rebaseline-schema", schema, rebaselineVersion); err != nil {
+		t.Fatalf("schema rebaseline: %v", err)
+	}
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT table_name FROM information_schema.tables
+		WHERE table_schema = $1 AND table_name LIKE 'atlas_schema_revisions_backup_%'
+		ORDER BY table_name`, schema)
+	if err != nil {
+		t.Fatalf("list schema backup tables: %v", err)
+	}
+	var backups []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatalf("scan schema backup table: %v", err)
+		}
+		backups = append(backups, name)
+	}
+	rows.Close()
+	if len(backups) != 1 {
+		t.Fatalf("expected one schema backup table, got %d: %v", len(backups), backups)
+	}
+
+	var backup string
+	err = db.QueryRowContext(ctx,
+		`SELECT backup_table FROM `+quoteIdent(schema)+`.`+quoteIdent(rebaselineMarkerTable)+` WHERE version = $1`,
+		rebaselineVersion,
+	).Scan(&backup)
+	if err != nil {
+		t.Fatalf("read schema marker: %v", err)
+	}
+	if backup != backups[0] {
+		t.Fatalf("schema marker backup = %q, want %q", backup, backups[0])
+	}
+
+	var active int
+	err = db.QueryRowContext(ctx,
+		`SELECT count(*) FROM `+quoteIdent(schema)+`.atlas_schema_revisions`,
+	).Scan(&active)
+	if err != nil {
+		t.Fatalf("count schema revisions: %v", err)
+	}
+	if active != 1 {
+		t.Fatalf("expected one schema baseline revision, got %d", active)
+	}
+
+	var sentinel bool
+	err = db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.tables
+			WHERE table_schema = $1 AND table_name = 'rebaseline_sentinel'
+		)`, schema).Scan(&sentinel)
+	if err != nil {
+		t.Fatalf("check schema sentinel: %v", err)
+	}
+	if sentinel {
+		t.Fatal("rebaseline must not execute migration SQL")
+	}
 }
 
 // TestRebaseline_FailureInventory verifies that after a rejection, the

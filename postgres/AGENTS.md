@@ -111,16 +111,17 @@ When `DB_REBASELINE_LAST_MIGRATION` is set to a non-empty version string, `runMi
 
 1. **Marker exists for the version** → validate the active revision and skip rebaseline; normal migrations continue.
 2. **History absent or empty** → treat as fresh; run normal migrations, then record a fresh marker.
-3. **History non-empty, no marker** → validate and perform the atomic rebaseline.
+3. **History non-empty, no marker, any revision older than the target** → validate and perform the atomic rebaseline.
+4. **History non-empty, no marker, only the target or later revisions** → treat as a completed fresh bootstrap; record the missing marker.
 
-The marker table `atlas_schema_revisions_rebaseline` stores `(version, backup_table, applied_at)`. An empty `backup_table` means a fresh bootstrap. The marker is written inside the history-swap transaction, or after a successful fresh migration.
+The marker table `atlas_schema_revisions_rebaseline` stores `(version, backup_table, applied_at)`. An empty `backup_table` means a fresh bootstrap. The marker table is created before a fresh migration starts. The marker is written inside the history-swap transaction, or after a successful fresh migration. If a fresh marker insert fails after migration succeeds, the next start records the missing marker.
 
 **Rebaseline preconditions** (all checked before any persistent change):
 1. Migration directory checksum is valid (`atlas.sum` matches files).
 2. Exactly one versioned `.sql` migration file exists in the directory. This applies only to the first rebaseline of a non-empty history.
 3. The migration file version matches the configured `REBASELINE_LAST_MIGRATION`.
 4. The `atlas_schema_revisions` table exists and is non-empty.
-5. The highest revision version matches the configured version. Versions are compared component-wise, so both timestamps and semver-like values work.
+5. The highest revision version matches the configured version. The supported format is numeric dot-separated versions: zero-padded timestamps and numeric semver-like values. Prerelease and build suffixes are not supported.
 6. The highest revision is fully applied (`applied == total`) with no error.
 7. The `atlas.sum` entry for the file exists and has a non-empty hash.
 

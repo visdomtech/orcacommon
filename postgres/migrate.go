@@ -101,6 +101,11 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 		if err != nil {
 			return err
 		}
+		if freshBootstrap {
+			if err := ensureRebaselineMarkerTable(ctx, conn); err != nil {
+				return fmt.Errorf("migrate: rebaseline: prepare marker table: %w", err)
+			}
+		}
 	}
 
 	if err := applyMigrations(ctx, conn, dir); err != nil {
@@ -143,6 +148,13 @@ func resolveRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, sch
 		slog.WarnContext(ctx, "atlas migration: history table is empty; treating as fresh",
 			"version", version)
 	default:
+		recovered, err := recoverFreshBootstrap(ctx, conn, schema, version)
+		if err != nil {
+			return false, err
+		}
+		if recovered {
+			return false, nil
+		}
 		return false, doRebaseline(ctx, conn, dir, version, schema)
 	}
 
@@ -304,6 +316,51 @@ func rebaselineAlreadyApplied(ctx context.Context, conn *sql.Conn, schema string
 	return true, nil
 }
 
+// recoverFreshBootstrap records a marker when the marker table already exists
+// and the history contains only revisions at or after version. This covers a
+// fresh migration that succeeded but failed to write its marker. A missing
+// marker table means this is an existing history, so doRebaseline must handle
+// it. Any older revision also forces the rebaseline path.
+func recoverFreshBootstrap(ctx context.Context, conn *sql.Conn, schema, version string) (bool, error) {
+	var markerExists bool
+	if err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)`,
+		schema, rebaselineMarkerTable,
+	).Scan(&markerExists); err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: check marker table for fresh recovery: %w", err)
+	}
+	if !markerExists {
+		return false, nil
+	}
+
+	revs, err := newPGRevisions(conn).ReadRevisions(ctx)
+	if err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: read history for fresh recovery: %w", err)
+	}
+
+	found := false
+	for _, rev := range revs {
+		if compareVersions(rev.Version, version) < 0 {
+			return false, nil
+		}
+		if rev.Applied != rev.Total || rev.Error != "" {
+			return false, nil
+		}
+		if rev.Version == version {
+			found = true
+		}
+	}
+	if !found {
+		return false, nil
+	}
+
+	if err := writeRebaselineMarker(ctx, conn, version, ""); err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: recover fresh marker: %w", err)
+	}
+	slog.InfoContext(ctx, "atlas migration: fresh baseline marker recovered", "version", version)
+	return true, nil
+}
+
 // recordFreshRebaseline records a successful fresh bootstrap. The configured
 // version must have been applied by the normal migration path.
 func recordFreshRebaseline(ctx context.Context, conn *sql.Conn, version string) error {
@@ -328,7 +385,7 @@ func recordFreshRebaseline(ctx context.Context, conn *sql.Conn, version string) 
 // version. It must run in the same transaction as the history swap when one is
 // performed.
 func writeRebaselineMarker(ctx context.Context, db execQuerier, version string, backupTable string) error {
-	if _, err := db.ExecContext(ctx, createRebaselineMarkerTable); err != nil {
+	if err := ensureRebaselineMarkerTable(ctx, db); err != nil {
 		return fmt.Errorf("create marker table: %w", err)
 	}
 	if _, err := db.ExecContext(ctx,
@@ -338,6 +395,11 @@ func writeRebaselineMarker(ctx context.Context, db execQuerier, version string, 
 		return fmt.Errorf("insert marker: %w", err)
 	}
 	return nil
+}
+
+func ensureRebaselineMarkerTable(ctx context.Context, db execQuerier) error {
+	_, err := db.ExecContext(ctx, createRebaselineMarkerTable)
+	return err
 }
 
 // migrationDirHasVersion reports whether dir contains a migration file with the
@@ -740,7 +802,7 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 
 // latestRevision returns the highest revision in atlas_schema_revisions using
 // compareVersions. Reading all rows avoids PostgreSQL text ordering, which
-// misorders semver-like versions such as 1.8.9.9 and 1.8.9.11.
+// misorders numeric dot-separated versions such as 1.8.9.9 and 1.8.9.11.
 func latestRevision(ctx context.Context, conn *sql.Conn) (*migrate.Revision, error) {
 	rows, err := conn.QueryContext(ctx, `SELECT version, applied, total, error FROM atlas_schema_revisions`)
 	if err != nil {
@@ -781,9 +843,10 @@ func latestRevision(ctx context.Context, conn *sql.Conn) (*migrate.Revision, err
 	return latest, nil
 }
 
-// compareVersions orders dot-separated versions. Numeric components are
-// compared numerically; other components are compared lexically. This handles
-// zero-padded timestamps and semver-like values without a format restriction.
+// compareVersions orders dot-separated versions. The supported format is
+// numeric components, including zero-padded timestamps and numeric semver-like
+// values. Non-numeric components fall back to lexical comparison and are not
+// part of the supported contract.
 func compareVersions(a, b string) int {
 	if a == b {
 		return 0

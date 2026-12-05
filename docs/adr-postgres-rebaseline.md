@@ -15,7 +15,8 @@ Add `DBConfig.RebaselineLastMigration` (env: `DB_REBASELINE_LAST_MIGRATION`) to 
 |---|---|---|
 | Absent | Absent | Treat as fresh; run normal migrations and record a fresh marker |
 | Empty | Absent | Treat as fresh with a warning; run normal migrations and record a fresh marker |
-| Non-empty | Absent | Validate and perform the atomic rebaseline |
+| Non-empty with any revision older than the target | Absent | Validate and perform the atomic rebaseline |
+| Non-empty with only the target or later revisions | Absent | Treat as a completed fresh bootstrap; record the missing marker |
 | Any | Present and active revision valid | Skip rebaseline; run normal migrations |
 | Any | Present but active revision missing/incomplete | Fail closed |
 
@@ -30,7 +31,7 @@ CREATE TABLE IF NOT EXISTS atlas_schema_revisions_rebaseline (
 )
 ```
 
-An empty `backup_table` means the version was bootstrapped on a fresh database. The marker is written in the same transaction as the history swap; for a fresh bootstrap it is written only after normal migration succeeds and the configured version is present in the active history.
+An empty `backup_table` means the version was bootstrapped on a fresh database. The marker table is created before a fresh migration starts. The marker row is written after normal migration succeeds. If the marker insert fails after migration succeeds, the next start detects the completed fresh history and records the missing marker. For a rebaseline, the marker is written in the same transaction as the history swap.
 
 The marker makes the setting safe to leave enabled: a restart or a later migration set skips the rebaseline branch and executes normal migrations. A marker whose version is missing from the active history is an explicit inconsistency error.
 
@@ -60,7 +61,7 @@ For a non-empty history, a single PostgreSQL transaction performs:
 Migration SQL is never executed during the rebaseline. Fresh/empty history follows the normal Atlas migration path instead.
 
 ### Version ordering
-The highest revision is selected by reading revisions and comparing versions in Go: dot-separated numeric components compare numerically, other components compare lexically. This handles zero-padded timestamps (`20260101000000`) and semver-like values (`1.8.9.11` vs `1.8.9.9`) without narrowing the accepted format.
+The highest revision is selected by reading revisions and comparing versions in Go. The supported format is numeric dot-separated versions: zero-padded timestamps (`20260101000000`) and numeric semver-like values (`1.8.9.11` vs `1.8.9.9`). Numeric components compare numerically. Prerelease and build suffixes, such as `1.8.9.11-alpha`, are not supported. Non-numeric components fall back to lexical comparison and are outside the contract.
 
 The single `RebaselineLastMigration` field remains sufficient because this implementation requires the consolidated migration file version to equal the last applied history version. Unlike the Java implementation, there is no separate baseline-package version.
 

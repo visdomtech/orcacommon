@@ -10,10 +10,10 @@
 The gaps below were implemented on top of `d7a1ed0`:
 
 - **G1:** absent or empty `atlas_schema_revisions` is treated as fresh and falls through to normal migration; empty triggers a warning.
-- **G2:** `atlas_schema_revisions_rebaseline` is an explicit marker table. A marker is written in the rebaseline transaction, or after a successful fresh bootstrap. Repeated and concurrent starts validate the marker and skip the swap.
+- **G2:** `atlas_schema_revisions_rebaseline` is an explicit marker table. A marker is written in the rebaseline transaction, or after a successful fresh bootstrap. The marker table is created before a fresh migration. If the marker insert fails after migration, the next start records the missing marker. Repeated and concurrent starts validate the marker and skip the swap.
 - **G3:** the flag may remain enabled. Once a marker exists, later migration sets run normally. The first rebaseline of a non-empty history still requires exactly one migration file; fresh bootstraps may contain multiple files.
 - **G5:** checksum lookup failures now fail the rebaseline; highest-revision selection uses a component-aware version comparator instead of PostgreSQL text ordering.
-- **G6:** integration tests cover fresh, empty, fresh restart, fresh multi-file, repeated, concurrent, normal startup after rebaseline, marker survival with later migrations, and marker inconsistency. Pure unit tests cover version comparison and checksum lookup.
+- **G6:** integration tests cover fresh, empty, fresh restart, fresh multi-file, repeated, concurrent, normal startup after rebaseline, marker survival with later migrations, marker inconsistency, fresh marker failure recovery, and a non-public schema. Pure unit tests cover version comparison and checksum lookup.
 - **G4:** not implemented. Lagging-database catch-up remains an operational precondition.
 
 ## Assessment
@@ -247,11 +247,11 @@ if fileHash == "" {
 
 ### Lexical version ordering
 
-`SELECT ... ORDER BY version DESC LIMIT 1` (`postgres/migrate.go:440-442`) uses text ordering. This is safe for zero-padded timestamp versions such as `20251201000000`, but wrong for semver-like values such as `1.8.9.9` vs `1.8.9.11`.
+`SELECT ... ORDER BY version DESC LIMIT 1` (`postgres/migrate.go:440-442`) uses text ordering. This is safe for zero-padded timestamp versions such as `20251201000000`, but wrong for numeric dot-separated values such as `1.8.9.9` vs `1.8.9.11`.
 
 Options:
 
-- enforce timestamp/zero-padded version format for this package;
+- enforce a numeric dot-separated version format for this package;
 - query the revision whose version equals the target and separately reject any revision with a greater version using a version-aware comparison;
 - store/read a sortable version representation.
 
@@ -322,13 +322,13 @@ Any fix should keep the current safety properties:
 
 ## Open decisions
 
-**Resolved by the implementation:** (1) the flag is a permanently safe setting once a marker exists; (2) empty history is fresh with a warning; (3) G4 remains excluded; (4) an explicit marker table is used; (5) the comparator supports timestamp and numeric semver-like versions.
+**Resolved by the implementation:** (1) the flag is a permanently safe setting once a marker exists; (2) empty history is fresh with a warning; (3) G4 remains excluded; (4) an explicit marker table is used; (5) the comparator supports zero-padded timestamps and numeric semver-like versions.
 
 1. Is `RebaselineLastMigration` a one-shot rollout switch or a permanently enabled setting?
 2. Is an empty history table fresh, or should it fail closed?
 3. Is catch-up for lagging databases required, or can the rollout guarantee that every database is at the target version?
 4. Is a version-keyed backup table sufficient as an idempotency marker, or is an explicit marker table with an audit record preferred?
-5. Are semver-style versions supported, or is the package restricted to zero-padded timestamp versions?
+5. **Resolved:** only numeric dot-separated versions are supported, including zero-padded timestamps and numeric semver-like values. Prerelease and build suffixes are outside the contract.
 
 ## Recommended minimum
 

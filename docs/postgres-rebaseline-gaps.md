@@ -10,7 +10,7 @@
 The gaps below were implemented on top of `d7a1ed0`:
 
 - **G1:** absent or empty `atlas_schema_revisions` is treated as fresh and falls through to normal migration; empty triggers a warning.
-- **G2:** `atlas_schema_revisions_rebaseline` is an explicit marker table. A marker is written in the rebaseline transaction, or after a successful fresh bootstrap. The marker table is created before a fresh migration. If the marker insert fails after migration, the next start records the missing marker. Repeated and concurrent starts validate the marker and skip the swap.
+- **G2:** `atlas_schema_revisions_rebaseline` is an explicit marker table. A marker is written in the rebaseline transaction, or after a successful fresh bootstrap. The marker table is created before a fresh migration. If the marker insert fails after migration, the next start finds the marker table with no row and records the missing marker. Repeated and concurrent starts validate the marker and skip the swap.
 - **G3:** the flag may remain enabled. Once a marker exists, later migration sets run normally. The first rebaseline of a non-empty history still requires exactly one migration file; fresh bootstraps may contain multiple files.
 - **G5:** checksum lookup failures now fail the rebaseline; highest-revision selection uses a component-aware version comparator instead of PostgreSQL text ordering.
 - **G6:** integration tests cover fresh, empty, fresh restart, fresh multi-file, repeated, concurrent, normal startup after rebaseline, marker survival with later migrations, marker inconsistency, fresh marker failure recovery, and a non-public schema. Pure unit tests cover version comparison and checksum lookup.

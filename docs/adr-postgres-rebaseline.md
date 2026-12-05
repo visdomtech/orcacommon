@@ -16,7 +16,8 @@ Add `DBConfig.RebaselineLastMigration` (env: `DB_REBASELINE_LAST_MIGRATION`) to 
 | Absent | Absent | Treat as fresh; run normal migrations and record a fresh marker |
 | Empty | Absent | Treat as fresh with a warning; run normal migrations and record a fresh marker |
 | Non-empty with any revision older than the target | Absent | Validate and perform the atomic rebaseline |
-| Non-empty with only the target or later revisions | Absent | Treat as a completed fresh bootstrap; record the missing marker |
+| Non-empty with only the target or later revisions, no marker table | Absent | Validate and perform the atomic rebaseline |
+| Non-empty with only the target or later revisions, marker table exists with no row | Absent | Treat as a completed fresh bootstrap; record the missing marker |
 | Any | Present and active revision valid | Skip rebaseline; run normal migrations |
 | Any | Present but active revision missing/incomplete | Fail closed |
 
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS atlas_schema_revisions_rebaseline (
 )
 ```
 
-An empty `backup_table` means the version was bootstrapped on a fresh database. The marker table is created before a fresh migration starts. The marker row is written after normal migration succeeds. If the marker insert fails after migration succeeds, the next start detects the completed fresh history and records the missing marker. For a rebaseline, the marker is written in the same transaction as the history swap.
+An empty `backup_table` means the version was bootstrapped on a fresh database. The marker table is created before a fresh migration starts. The marker row is written after normal migration succeeds. If the marker insert fails after migration succeeds, the next start finds the marker table with no row and records the missing marker. For a rebaseline, the marker is written in the same transaction as the history swap.
 
 The marker makes the setting safe to leave enabled: a restart or a later migration set skips the rebaseline branch and executes normal migrations. A marker whose version is missing from the active history is an explicit inconsistency error.
 

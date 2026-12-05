@@ -111,10 +111,10 @@ When `DB_REBASELINE_LAST_MIGRATION` is set to a non-empty version string, `runMi
 
 1. **Marker exists for the version** → validate the active revision and skip rebaseline; normal migrations continue.
 2. **History absent or empty** → treat as fresh; run normal migrations, then record a fresh marker.
-3. **History non-empty, no marker, any revision older than the target** → validate and perform the atomic rebaseline.
-4. **History non-empty, no marker, only the target or later revisions** → treat as a completed fresh bootstrap; record the missing marker.
+3. **History non-empty, no marker row, any revision older than the target or no marker table** → validate and perform the atomic rebaseline.
+4. **History non-empty, no marker row, marker table exists, only the target or later revisions** → treat as a completed fresh bootstrap; record the missing marker.
 
-The marker table `atlas_schema_revisions_rebaseline` stores `(version, backup_table, applied_at)`. An empty `backup_table` means a fresh bootstrap. The marker table is created before a fresh migration starts. The marker is written inside the history-swap transaction, or after a successful fresh migration. If a fresh marker insert fails after migration succeeds, the next start records the missing marker.
+The marker table `atlas_schema_revisions_rebaseline` stores `(version, backup_table, applied_at)`. An empty `backup_table` means a fresh bootstrap. The marker table is created before a fresh migration starts. The marker is written inside the history-swap transaction, or after a successful fresh migration. If a fresh marker insert fails after migration succeeds, the next start finds the marker table with no row and records the missing marker.
 
 **Rebaseline preconditions** (all checked before any persistent change):
 1. Migration directory checksum is valid (`atlas.sum` matches files).

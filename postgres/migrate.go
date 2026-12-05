@@ -140,6 +140,13 @@ func resolveRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, sch
 	if err != nil {
 		return false, err
 	}
+	ok, err := migrationDirHasVersion(dir, version)
+	if err != nil {
+		return false, fmt.Errorf("migrate: rebaseline: inspect migration files: %w", err)
+	}
+	if !ok {
+		return false, fmt.Errorf("migrate: rebaseline: configured version %q is not present in migration files", version)
+	}
 	switch state {
 	case revisionHistoryAbsent:
 		slog.InfoContext(ctx, "atlas migration: history absent; treating as fresh",
@@ -158,13 +165,6 @@ func resolveRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, sch
 		return false, doRebaseline(ctx, conn, dir, version, schema)
 	}
 
-	ok, err := migrationDirHasVersion(dir, version)
-	if err != nil {
-		return false, fmt.Errorf("migrate: rebaseline: inspect migration files: %w", err)
-	}
-	if !ok {
-		return false, fmt.Errorf("migrate: rebaseline: configured version %q is not present in migration files", version)
-	}
 	return true, nil
 }
 

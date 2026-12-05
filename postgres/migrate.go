@@ -258,16 +258,23 @@ func readRevisionHistoryState(ctx context.Context, conn *sql.Conn, schema string
 	return revisionHistoryPresent, nil
 }
 
+// rebaselineMarkerTableExists reports whether the marker table exists in schema.
+func rebaselineMarkerTableExists(ctx context.Context, conn *sql.Conn, schema string) (bool, error) {
+	var exists bool
+	err := conn.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)`,
+		schema, rebaselineMarkerTable,
+	).Scan(&exists)
+	return exists, err
+}
+
 // rebaselineAlreadyApplied reports whether a completed rebaseline marker exists
 // for version. When a marker exists, the active history must still contain that
 // revision; a missing or incomplete revision is an inconsistent state and fails
 // closed.
 func rebaselineAlreadyApplied(ctx context.Context, conn *sql.Conn, schema string, version string) (bool, error) {
-	var markerExists bool
-	if err := conn.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)`,
-		schema, rebaselineMarkerTable,
-	).Scan(&markerExists); err != nil {
+	markerExists, err := rebaselineMarkerTableExists(ctx, conn, schema)
+	if err != nil {
 		return false, fmt.Errorf("migrate: rebaseline: check marker table: %w", err)
 	}
 	if !markerExists {
@@ -275,7 +282,7 @@ func rebaselineAlreadyApplied(ctx context.Context, conn *sql.Conn, schema string
 	}
 
 	var backupTable string
-	err := conn.QueryRowContext(ctx,
+	err = conn.QueryRowContext(ctx,
 		`SELECT backup_table FROM `+quoteIdent(rebaselineMarkerTable)+` WHERE version = $1`,
 		version,
 	).Scan(&backupTable)
@@ -322,11 +329,8 @@ func rebaselineAlreadyApplied(ctx context.Context, conn *sql.Conn, schema string
 // marker table means this is an existing history, so doRebaseline must handle
 // it. Any older revision also forces the rebaseline path.
 func recoverFreshBootstrap(ctx context.Context, conn *sql.Conn, schema, version string) (bool, error) {
-	var markerExists bool
-	if err := conn.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2)`,
-		schema, rebaselineMarkerTable,
-	).Scan(&markerExists); err != nil {
+	markerExists, err := rebaselineMarkerTableExists(ctx, conn, schema)
+	if err != nil {
 		return false, fmt.Errorf("migrate: rebaseline: check marker table for fresh recovery: %w", err)
 	}
 	if !markerExists {

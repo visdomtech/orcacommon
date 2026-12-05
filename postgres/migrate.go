@@ -113,14 +113,18 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, migrator *Migrator, 
 			case revisionHistoryAbsent:
 				slog.InfoContext(ctx, "atlas migration: history absent; treating as fresh",
 					"version", rebaseline)
-				freshBootstrap = true
 			case revisionHistoryEmpty:
 				slog.WarnContext(ctx, "atlas migration: history table is empty; treating as fresh",
 					"version", rebaseline)
-				freshBootstrap = true
 			case revisionHistoryPresent:
 				return doRebaseline(ctx, conn, dir, rebaseline, schema)
 			}
+			if ok, err := migrationDirHasVersion(dir, rebaseline); err != nil {
+				return fmt.Errorf("migrate: rebaseline: inspect migration files: %w", err)
+			} else if !ok {
+				return fmt.Errorf("migrate: rebaseline: configured version %q is not present in migration files", rebaseline)
+			}
+			freshBootstrap = true
 		}
 	}
 
@@ -328,6 +332,21 @@ func writeRebaselineMarker(ctx context.Context, db execQuerier, version string, 
 		return fmt.Errorf("insert marker: %w", err)
 	}
 	return nil
+}
+
+// migrationDirHasVersion reports whether dir contains a migration file with the
+// given version.
+func migrationDirHasVersion(dir migrate.Dir, version string) (bool, error) {
+	files, err := dir.Files()
+	if err != nil {
+		return false, fmt.Errorf("list migration files: %w", err)
+	}
+	for _, f := range files {
+		if f.Version() == version {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // embedDir loads the embedded FS into a MemDir so Atlas can read it.
@@ -633,15 +652,6 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 	if revError != "" {
 		return fmt.Errorf("migrate: rebaseline: latest revision %q has error: %s", latestVersion, revError)
 	}
-	if latestVersion != version {
-		return fmt.Errorf("migrate: rebaseline: latest history version %q does not match configured version %q", latestVersion, version)
-	}
-	if applied != total {
-		return fmt.Errorf("migrate: rebaseline: latest revision %q is partially applied (applied=%d, total=%d)", latestVersion, applied, total)
-	}
-	if revError != "" {
-		return fmt.Errorf("migrate: rebaseline: latest revision %q has error: %s", latestVersion, revError)
-	}
 
 	// --- Begin atomic operation ---
 	tx, err := conn.BeginTx(ctx, nil)
@@ -709,7 +719,7 @@ func doRebaseline(ctx context.Context, conn *sql.Conn, dir migrate.Dir, version 
 		return fmt.Errorf("migrate: rebaseline: write marker: %w", err)
 	}
 
-	// 5. Commit.
+	// 6. Commit.
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("migrate: rebaseline: commit: %w", err)
 	}

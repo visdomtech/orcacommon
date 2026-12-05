@@ -322,6 +322,8 @@ Any fix should keep the current safety properties:
 
 ## Open decisions
 
+**Resolved by the implementation:** (1) the flag is a permanently safe setting once a marker exists; (2) empty history is fresh with a warning; (3) G4 remains excluded; (4) an explicit marker table is used; (5) the comparator supports timestamp and numeric semver-like versions.
+
 1. Is `RebaselineLastMigration` a one-shot rollout switch or a permanently enabled setting?
 2. Is an empty history table fresh, or should it fail closed?
 3. Is catch-up for lagging databases required, or can the rollout guarantee that every database is at the target version?

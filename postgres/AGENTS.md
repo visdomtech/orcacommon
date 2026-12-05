@@ -67,7 +67,7 @@ Atlas-based migration runner:
 - **Advisory lock** — `pg_try_advisory_lock(773492011)` with 500ms polling, 30s max wait.
 - **`pgRevisions`** — custom `RevisionReadWriter` backed by `atlas_schema_revisions` table (auto-created).
 - **`embedDir`** — loads `fs.FS` into an Atlas `MemDir`, detects duplicate version prefixes.
-- **Rebaseline** — when `DBConfig.RebaselineLastMigration` is non-empty, replaces the full migration history with one baseline revision. See [Rebaseline Operation](#rebaseline-operation) below.
+- **Rebaseline** — when `DBConfig.RebaselineLastMigration` is non-empty, checks the lifecycle marker, falls through for fresh/empty history, or replaces a non-empty history with one baseline revision. See [Rebaseline Operation](#rebaseline-operation) below.
 
 ### Graceful Shutdown (`pool.go`)
 `init()` launches `gracefulShutdown()` goroutine. Consuming apps MUST call

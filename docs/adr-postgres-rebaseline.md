@@ -62,6 +62,8 @@ Migration SQL is never executed during the rebaseline. Fresh/empty history follo
 ### Version ordering
 The highest revision is selected by reading revisions and comparing versions in Go: dot-separated numeric components compare numerically, other components compare lexically. This handles zero-padded timestamps (`20260101000000`) and semver-like values (`1.8.9.11` vs `1.8.9.9`) without narrowing the accepted format.
 
+The single `RebaselineLastMigration` field remains sufficient because this implementation requires the consolidated migration file version to equal the last applied history version. Unlike the Java implementation, there is no separate baseline-package version.
+
 ### Rejected Alternatives
 
 1. **Copy rows into a backup with `CREATE TABLE AS`**: Adds data-copy I/O and does not preserve the complete table definition (indexes, constraints). `ALTER TABLE RENAME` preserves the old table directly with zero copy.

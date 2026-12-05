@@ -445,6 +445,38 @@ func TestRebaseline_FreshMultipleFiles(t *testing.T) {
 	}
 }
 
+// TestRebaseline_FreshVersionMissing rejects a fresh boot when the configured
+// version is not present in the migration set, before any SQL runs.
+func TestRebaseline_FreshVersionMissing(t *testing.T) {
+	env := startRebaselinePostgres(t)
+	defer env.cleanup()
+	ctx := context.Background()
+	db := env.openSQLDB(t)
+	defer db.Close()
+
+	dirFS := buildMigrationFS(t, map[string]string{
+		"20250101000000_old.sql": "CREATE TABLE migration_sentinel (id INT NOT NULL DEFAULT 1);",
+	})
+
+	pool, err := openTestPool(t, env.dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	err = runMigrations(ctx, pool, NewMigrator(dirFS), "rebaseline-fresh-version-missing", "public", rebaselineVersion)
+	if err == nil {
+		t.Fatal("expected error when configured version is absent from the migration set")
+	}
+	if !strings.Contains(err.Error(), "not present") {
+		t.Errorf("expected missing-version error, got: %v", err)
+	}
+	if tableExists(t, db, "atlas_schema_revisions") {
+		t.Fatal("no migration should run when the configured version is absent")
+	}
+	if tableExists(t, db, "migration_sentinel") {
+		t.Fatal("no migration SQL should run when the configured version is absent")
+	}
+}
+
 // TestRebaseline_VersionMismatch_HistoryLatest rejects when the latest history
 // revision version does not match the configured version.
 func TestRebaseline_VersionMismatch_HistoryLatest(t *testing.T) {
@@ -815,7 +847,10 @@ func TestRebaseline_MarkerSurvivesNewMigrations(t *testing.T) {
 		t.Fatalf("open pool: %v", err)
 	}
 	oneFile := loadRebaselineDir(t)
-	baselineSQL := "CREATE TABLE migration_sentinel (id INT NOT NULL DEFAULT 1);"
+	baselineSQL := `-- Test migration for rebaseline tests. Creates a sentinel table
+-- to verify whether migration SQL was executed.
+CREATE TABLE migration_sentinel (id INT NOT NULL DEFAULT 1);
+`
 	if err := runMigrations(ctx, pool, NewMigrator(oneFile), "rebaseline-before-later", "public", rebaselineVersion); err != nil {
 		t.Fatalf("initial rebaseline: %v", err)
 	}

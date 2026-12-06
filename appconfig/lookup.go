@@ -30,7 +30,11 @@ func (c *Config) Lookup(ctx context.Context, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return c.resolve(ctx, raw)
+	resolved, err := c.resolve(ctx, raw)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return resolved, nil
 }
 
 // LookupList resolves a dot-path array and resolves every element as a

@@ -73,6 +73,30 @@
 //
 // Use errors.Is to classify them.
 //
+// # Typed startup reads
+//
+// [NewReader] wraps one Config for startup materialization. It returns a
+// [Reader] with typed reads and records the first error:
+//
+//	r := appconfig.NewReader(ctx, cfg)
+//	app := AppConfig{
+//		Host:     r.String("server.host"),
+//		Port:     r.Int("server.port"),
+//		Weight:   r.Float32("server.weight"),
+//		Timeout:  r.Float64("server.timeout"),
+//		Debug:    r.Bool("server.debug"),
+//		Origins:  r.Strings("server.origins"),
+//	}
+//	if err := r.Err(); err != nil {
+//		return nil, fmt.Errorf("materialize config: %w", err)
+//	}
+//
+// The Reader does not own the Config. The caller keeps the Close
+// responsibility. After the first error, every value method returns its zero
+// value without another lookup or resolver call. Int, Float32, Float64, and
+// Bool report a path with their conversion error. The Reader is for startup
+// materialization and does not support concurrent method calls.
+//
 // # Value resolvers
 //
 // Values of the form PREFIX:reference resolve on every lookup:

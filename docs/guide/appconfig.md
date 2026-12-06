@@ -15,6 +15,7 @@ github.com/visdomtech/orcacommon/appconfig
 | API | Purpose |
 |---|---|
 | `Load(fsys, Options)` | Read `app.default.json`, optionally merge `app.<environment>.json`, and return a `*Config`. |
+| `NewReader(ctx, cfg)` | Wrap one `*Config` for typed startup reads with first-error handling. |
 | `(*Config).Lookup(ctx, path)` | Return a scalar at a dot path as text. |
 | `(*Config).LookupList(ctx, path)` | Return an array of strings at a dot path. |
 | `(*Config).Close()` | Release the lazy Secret Manager client. Idempotent. |
@@ -162,6 +163,43 @@ Check every error. `Lookup` returns text for strings, numbers, and booleans.
 Parse numbers with `strconv.Atoi` or `strconv.ParseInt`, and booleans with
 `strconv.ParseBool`. `LookupList` returns a new `[]string`; changing the
 returned slice does not change the configuration.
+
+### 4. Materialize typed startup config
+
+`NewReader` keeps the consumer's explicit struct literal while removing
+repeated parse and first-error plumbing:
+
+```go
+func materialize(ctx context.Context, source *appconfig.Config) (*AppConfig, error) {
+    r := appconfig.NewReader(ctx, source)
+    cfg := &AppConfig{
+        Host:       r.String("server.host"),
+        Port:       r.Int("server.port"),
+        Weight:     r.Float32("server.weight"),
+        Timeout:    r.Float64("server.timeout"),
+        Debug:      r.Bool("server.debug"),
+        Allowed:    r.Strings("features.allowed_origins"),
+        DBPassword: r.String("database.password"),
+    }
+    if err := r.Err(); err != nil {
+        return nil, fmt.Errorf("materialize config: %w", err)
+    }
+    return cfg, nil
+}
+```
+
+`Reader` stores the context and the source. It does not own the source, so the
+caller still calls `Close`. Each value method returns `""`, `0`, `false`, or
+`nil` after the first error, and later methods do not look up configuration or
+call a resolver. `Int`, `Float32`, `Float64`, and `Bool` add the path to their
+conversion errors. The `Reader` is for startup materialization and is not safe
+for concurrent method calls; `Config` itself remains safe for concurrent
+lookups.
+
+`Float32` and `Float64` use `strconv.ParseFloat` grammar. That includes `NaN`,
+`+Inf`, `-Inf`, and hexadecimal floating-point forms such as `0x1p4`. If a
+setting must be finite, validate it at the consumer boundary after the
+`Reader` returns.
 
 ## Files, environment, and merge
 

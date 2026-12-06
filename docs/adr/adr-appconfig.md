@@ -34,6 +34,16 @@ func Load(fsys fs.FS, opts Options) (*Config, error)
 func (c *Config) Lookup(ctx context.Context, path string) (string, error)
 func (c *Config) LookupList(ctx context.Context, path string) ([]string, error)
 func (c *Config) Close() error
+
+type Reader struct { /* private state */ }
+func NewReader(ctx context.Context, source *Config) *Reader
+func (r *Reader) String(path string) string
+func (r *Reader) Int(path string) int
+func (r *Reader) Float32(path string) float32
+func (r *Reader) Float64(path string) float64
+func (r *Reader) Bool(path string) bool
+func (r *Reader) Strings(path string) []string
+func (r *Reader) Err() error
 ```
 
 Sentinel errors: `ErrNotFound`, `ErrNull`, `ErrType`, `ErrClosed`.
@@ -156,6 +166,28 @@ resource name.
 **Trade-off:** Secret Manager has no non-numeric version. Normalization cannot
 shadow a real value.
 
+#### 8. Shared typed startup reader
+
+**Decision:** Add `Reader` with `String`, `Int`, `Float32`, `Float64`, `Bool`,
+`Strings`, and `Err`. It stores the caller's context, the source `*Config`, and
+the first error. After the first error, value methods return zero values without
+another lookup or resolver call. `Int`, `Float32`, `Float64`, and `Bool` produce
+path-aware conversion errors. `Config.Lookup` adds the configuration path to
+resolver errors exactly once.
+
+**Rationale:** Consumers repeat the same flat field mapping, parse conversions,
+and first-error plumbing. A shared reader removes that duplication while
+keeping an explicit struct literal as the consumer schema. It also centralizes
+path context in `Config.Lookup` instead of relying on each consumer's
+`strings.Contains` check.
+
+**Trade-off:** Consumers add one `NewReader` call and one final `Err` check.
+The reader is startup-only and does not support concurrent method calls. It
+does not own the `Config`; the caller keeps `Close`. `Float32` and `Float64`
+accept the `strconv.ParseFloat` grammar, including `NaN`, `+Inf`, `-Inf`, and
+hexadecimal floating-point values; consumers that require finite values
+validate them after the read.
+
 ### Dependency Choice
 
 `cloud.google.com/go/secretmanager v1.24.0` is the only new direct module
@@ -212,6 +244,12 @@ No custom HTTP client was written.
 - **Custom REST client:** Duplicates auth, retry, and resource-name logic.
 - **Integration or example `_test.go` files:** Repository rules permit only
   pure algorithmic tests. An external smoke harness verifies real boundaries.
+- **Reflection or configuration tags for materialization:** A runtime schema
+  hides field-to-path mapping and type changes from code review. The explicit
+  consumer struct literal remains the schema.
+- **A per-consumer `configReader`:** The two copies differ in path-wrapping
+  heuristics and duplicate the same first-error behavior. A shared reader
+  removes both without a new dependency.
 
 ## Consequences
 

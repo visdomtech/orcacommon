@@ -6,6 +6,13 @@
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 
+## [0.17.0](https://github.com/visdomtech/orcacommon/compare/v0.16.0...v0.17.0) (2026-12-06)
+
+
+### Features
+
+* **appconfig:** add typed startup reader ([#46](https://github.com/visdomtech/orcacommon/issues/46)) ([55f9e0c](https://github.com/visdomtech/orcacommon/commit/55f9e0cb9417b618c6e6fe578360f7295504fa39))
+
 ## [0.16.0](https://github.com/visdomtech/orcacommon/compare/v0.15.0...v0.16.0) (2026-12-05)
 
 

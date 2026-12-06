@@ -53,6 +53,36 @@ func (r *Reader) Int(path string) int {
 	return value
 }
 
+// Float32 resolves a dot path to text and parses it as a float32. It returns
+// 0 after an earlier error or a parse failure.
+func (r *Reader) Float32(path string) float32 {
+	raw := r.String(path)
+	if r.err != nil {
+		return 0
+	}
+	value, err := strconv.ParseFloat(raw, 32)
+	if err != nil {
+		r.err = fmt.Errorf("%s: expected float32: %w", path, err)
+		return 0
+	}
+	return float32(value)
+}
+
+// Float64 resolves a dot path to text and parses it as a float64. It returns
+// 0 after an earlier error or a parse failure.
+func (r *Reader) Float64(path string) float64 {
+	raw := r.String(path)
+	if r.err != nil {
+		return 0
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		r.err = fmt.Errorf("%s: expected float64: %w", path, err)
+		return 0
+	}
+	return value
+}
+
 // Bool resolves a dot path to text and parses it with strconv.ParseBool. It
 // returns false after an earlier error or a parse failure.
 func (r *Reader) Bool(path string) bool {

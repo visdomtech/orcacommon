@@ -175,6 +175,8 @@ func materialize(ctx context.Context, source *appconfig.Config) (*AppConfig, err
     cfg := &AppConfig{
         Host:       r.String("server.host"),
         Port:       r.Int("server.port"),
+        Weight:     r.Float32("server.weight"),
+        Timeout:    r.Float64("server.timeout"),
         Debug:      r.Bool("server.debug"),
         Allowed:    r.Strings("features.allowed_origins"),
         DBPassword: r.String("database.password"),
@@ -189,9 +191,10 @@ func materialize(ctx context.Context, source *appconfig.Config) (*AppConfig, err
 `Reader` stores the context and the source. It does not own the source, so the
 caller still calls `Close`. Each value method returns `""`, `0`, `false`, or
 `nil` after the first error, and later methods do not look up configuration or
-call a resolver. `Int` and `Bool` add the path to their conversion errors. The
-`Reader` is for startup materialization and is not safe for concurrent method
-calls; `Config` itself remains safe for concurrent lookups.
+call a resolver. `Int`, `Float32`, `Float64`, and `Bool` add the path to their
+conversion errors. The `Reader` is for startup materialization and is not safe
+for concurrent method calls; `Config` itself remains safe for concurrent
+lookups.
 
 ## Files, environment, and merge
 

@@ -158,11 +158,12 @@ shadow a real value.
 
 #### 8. Shared typed startup reader
 
-**Decision:** Add `Reader` with `String`, `Int`, `Bool`, `Strings`, and `Err`.
-It stores the caller's context, the source `*Config`, and the first error.
-After the first error, value methods return zero values without another lookup
-or resolver call. `Int` and `Bool` produce path-aware conversion errors.
-`Config.Lookup` adds the configuration path to resolver errors exactly once.
+**Decision:** Add `Reader` with `String`, `Int`, `Float32`, `Float64`, `Bool`,
+`Strings`, and `Err`. It stores the caller's context, the source `*Config`, and
+the first error. After the first error, value methods return zero values without
+another lookup or resolver call. `Int`, `Float32`, `Float64`, and `Bool` produce
+path-aware conversion errors. `Config.Lookup` adds the configuration path to
+resolver errors exactly once.
 
 **Rationale:** Consumers repeat the same flat field mapping, parse conversions,
 and first-error plumbing. A shared reader removes that duplication while

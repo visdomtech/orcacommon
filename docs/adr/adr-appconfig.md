@@ -34,6 +34,16 @@ func Load(fsys fs.FS, opts Options) (*Config, error)
 func (c *Config) Lookup(ctx context.Context, path string) (string, error)
 func (c *Config) LookupList(ctx context.Context, path string) ([]string, error)
 func (c *Config) Close() error
+
+type Reader struct { /* private state */ }
+func NewReader(ctx context.Context, source *Config) *Reader
+func (r *Reader) String(path string) string
+func (r *Reader) Int(path string) int
+func (r *Reader) Float32(path string) float32
+func (r *Reader) Float64(path string) float64
+func (r *Reader) Bool(path string) bool
+func (r *Reader) Strings(path string) []string
+func (r *Reader) Err() error
 ```
 
 Sentinel errors: `ErrNotFound`, `ErrNull`, `ErrType`, `ErrClosed`.
@@ -173,7 +183,10 @@ path context in `Config.Lookup` instead of relying on each consumer's
 
 **Trade-off:** Consumers add one `NewReader` call and one final `Err` check.
 The reader is startup-only and does not support concurrent method calls. It
-does not own the `Config`; the caller keeps `Close`.
+does not own the `Config`; the caller keeps `Close`. `Float32` and `Float64`
+accept the `strconv.ParseFloat` grammar, including `NaN`, `+Inf`, `-Inf`, and
+hexadecimal floating-point values; consumers that require finite values
+validate them after the read.
 
 ### Dependency Choice
 

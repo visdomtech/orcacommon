@@ -196,6 +196,11 @@ conversion errors. The `Reader` is for startup materialization and is not safe
 for concurrent method calls; `Config` itself remains safe for concurrent
 lookups.
 
+`Float32` and `Float64` use `strconv.ParseFloat` grammar. That includes `NaN`,
+`+Inf`, `-Inf`, and hexadecimal floating-point forms such as `0x1p4`. If a
+setting must be finite, validate it at the consumer boundary after the
+`Reader` returns.
+
 ## Files, environment, and merge
 
 ### Fixed file names

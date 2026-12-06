@@ -53,8 +53,10 @@ func (r *Reader) Int(path string) int {
 	return value
 }
 
-// Float32 resolves a dot path to text and parses it as a float32. It returns
-// 0 after an earlier error or a parse failure.
+// Float32 resolves a dot path to text and parses it as a float32. It accepts
+// the strconv.ParseFloat grammar, including NaN, +Inf, -Inf, and hexadecimal
+// floating-point values. It returns 0 after an earlier error or a parse
+// failure.
 func (r *Reader) Float32(path string) float32 {
 	raw := r.String(path)
 	if r.err != nil {
@@ -68,8 +70,10 @@ func (r *Reader) Float32(path string) float32 {
 	return float32(value)
 }
 
-// Float64 resolves a dot path to text and parses it as a float64. It returns
-// 0 after an earlier error or a parse failure.
+// Float64 resolves a dot path to text and parses it as a float64. It accepts
+// the strconv.ParseFloat grammar, including NaN, +Inf, -Inf, and hexadecimal
+// floating-point values. It returns 0 after an earlier error or a parse
+// failure.
 func (r *Reader) Float64(path string) float64 {
 	raw := r.String(path)
 	if r.err != nil {

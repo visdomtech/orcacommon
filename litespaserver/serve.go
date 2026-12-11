@@ -38,6 +38,9 @@ type Server struct {
 	static   *staticRetriever
 	fetcher  *fetcher
 
+	// transform optionally rewrites index.html before the nonce is applied.
+	transform func(string) string
+
 	mu         sync.Mutex
 	indexCache map[string]string
 	sf         singleflight.Group
@@ -62,6 +65,7 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, cfg Config) *Server {
 		manager:    NewManager(ctx, pool, cfg, embedded),
 		static:     newStaticRetriever(nil, cfg.StaticPaths),
 		fetcher:    newFetcher(nil),
+		transform:  cfg.IndexTransform,
 		indexCache: make(map[string]string),
 	}
 
@@ -211,13 +215,13 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(fallbackBody))
 			return
 		}
-		_, _ = w.Write([]byte(injectNonce(string(data), nonce)))
+		_, _ = w.Write([]byte(s.render(string(data), nonce)))
 		return
 	}
 
 	if cached, ok := s.indexLookup(version); ok {
 		w.Header().Set("X-fe-version-cache", version)
-		_, _ = w.Write([]byte(injectNonce(cached, nonce)))
+		_, _ = w.Write([]byte(s.render(cached, nonce)))
 		return
 	}
 
@@ -235,7 +239,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 	if result != nil {
 		fv := result.(fetchedVersion)
 		w.Header().Set("X-fe-version-url", fv.url)
-		_, _ = w.Write([]byte(injectNonce(fv.content, nonce)))
+		_, _ = w.Write([]byte(s.render(fv.content, nonce)))
 		return
 	}
 
@@ -280,10 +284,22 @@ func (s *Server) indexStore(version, body string) {
 	s.indexCache[version] = body
 }
 
-// injectNonce replaces exactly the nonce="NONCE" attribute the SPA build emits
-// with the per-request nonce value.
+// render applies the caller-supplied index transform, then the per-request
+// nonce. The transform runs per request, so transformed content never enters
+// the version-keyed index cache.
+func (s *Server) render(body, nonce string) string {
+	if s.transform != nil {
+		body = s.transform(body)
+	}
+	return injectNonce(body, nonce)
+}
+
+// injectNonce replaces every nonce="NONCE" attribute the SPA build emits with
+// the per-request nonce value. The shell can carry more than one such element
+// (a JSON data island and an inline bootstrap script), and both must pass
+// script-src/style-src; a bare "NONCE" token elsewhere is left untouched.
 func injectNonce(body, nonce string) string {
-	return strings.Replace(body, `nonce="NONCE"`, `nonce="`+nonce+`"`, 1)
+	return strings.ReplaceAll(body, `nonce="NONCE"`, `nonce="`+nonce+`"`)
 }
 
 // PublicAuthHandler returns the ephemeral token issuance handler

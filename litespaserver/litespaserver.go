@@ -49,6 +49,13 @@ type Config struct {
 	// provider so the database is never touched. Used for local development.
 	EmbeddedContent fs.FS
 
+	// IndexTransform, when non-nil, rewrites every index.html response before
+	// the per-request CSP nonce is applied. It runs on embedded, cached, and
+	// freshly fetched bodies, so a caller can inject per-request content (for
+	// example a configuration snapshot) without invalidating the version-keyed
+	// cache. It must be cheap and must be safe for concurrent use.
+	IndexTransform func(html string) string
+
 	// FrontendName namespaces the version key in the litespa_settings table
 	// so multiple SPAs can share the same database. When empty (default),
 	// the key is "frontend.version". When non-empty, the key becomes

@@ -70,8 +70,12 @@ func cspRule(csp CSPConfig, nonce string) string {
 	styleSrcs := orDefault(csp.StyleSrcs, defaultStyleSrcs)
 
 	styleSrc := strings.Join(styleSrcs, " ")
+	scriptSrc := strings.Join(scriptSrcs, " ")
 	if nonce != "" {
+		// The same nonce authorizes the inline style and script elements the
+		// SPA shell uses to apply configuration before first paint.
 		styleSrc += " 'nonce-" + nonce + "'"
+		scriptSrc += " 'nonce-" + nonce + "'"
 	}
 
 	directives := []string{
@@ -79,7 +83,7 @@ func cspRule(csp CSPConfig, nonce string) string {
 		"object-src blob:",
 		"font-src " + strings.Join(fontSrcs, " "),
 		"manifest-src " + strings.Join(manifestSrcs, " "),
-		"script-src " + strings.Join(scriptSrcs, " "),
+		"script-src " + scriptSrc,
 		"media-src 'none'",
 		"connect-src " + strings.Join(connectSrcs, " "),
 		"frame-src *",

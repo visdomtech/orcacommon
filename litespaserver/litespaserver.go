@@ -54,6 +54,12 @@ type Config struct {
 	// freshly fetched bodies, so a caller can inject per-request content (for
 	// example a configuration snapshot) without invalidating the version-keyed
 	// cache. It must be cheap and must be safe for concurrent use.
+	//
+	// The returned HTML is trusted. Escape any untrusted value before
+	// interpolating it, and never let one produce a nonce="NONCE" placeholder:
+	// the transform runs before nonce substitution, so anything carrying that
+	// placeholder receives the live nonce of the request. A panic is not
+	// recovered; it aborts the request and the HTTP server closes the connection.
 	IndexTransform func(html string) string
 
 	// FrontendName namespaces the version key in the litespa_settings table
@@ -73,13 +79,18 @@ type Config struct {
 // Each field corresponds to a CSP directive. When a field is nil or empty,
 // the module falls back to built-in defaults suitable for the doublefin SPA.
 type CSPConfig struct {
-	FontSrcs     []string
+	FontSrcs []string
+	// ScriptSrcs is the script-src allow-list. The per-request nonce is
+	// appended to it, and a nonce makes 'unsafe-inline' in the same list
+	// ineffective (CSP3), so an inline script must carry the nonce placeholder.
 	ScriptSrcs   []string
 	ConnectSrcs  []string
 	StyleSrcs    []string
 	ManifestSrcs []string
 	// Disable disables the default behavior of serving a CSP header
 	Disable bool
-	// DisableAppendNonce disables the default behavior of appending a dynamically generated CSP nonce to style-src
+	// DisableAppendNonce disables appending the per-request nonce to script-src
+	// and style-src. The policy is built around that nonce, so when set the
+	// Content-Security-Policy header is omitted entirely.
 	DisableAppendNonce bool
 }

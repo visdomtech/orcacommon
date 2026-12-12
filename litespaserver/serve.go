@@ -38,8 +38,8 @@ type Server struct {
 	static   *staticRetriever
 	fetcher  *fetcher
 
-	// transform optionally rewrites index.html before the nonce is applied.
-	transform func(string) string
+	// indexTransform optionally rewrites index.html before the nonce is applied.
+	indexTransform func(string) string
 
 	mu         sync.Mutex
 	indexCache map[string]string
@@ -59,14 +59,14 @@ type Server struct {
 func NewServer(ctx context.Context, pool *pgxpool.Pool, cfg Config) *Server {
 	embedded := resolveEmbedded(cfg.EmbeddedContent)
 	s := &Server{
-		cdn:        cfg.CDNPrefix,
-		embedded:   embedded,
-		csp:        cfg.CSP,
-		manager:    NewManager(ctx, pool, cfg, embedded),
-		static:     newStaticRetriever(nil, cfg.StaticPaths),
-		fetcher:    newFetcher(nil),
-		transform:  cfg.IndexTransform,
-		indexCache: make(map[string]string),
+		cdn:            cfg.CDNPrefix,
+		embedded:       embedded,
+		csp:            cfg.CSP,
+		manager:        NewManager(ctx, pool, cfg, embedded),
+		static:         newStaticRetriever(nil, cfg.StaticPaths),
+		fetcher:        newFetcher(nil),
+		indexTransform: cfg.IndexTransform,
+		indexCache:     make(map[string]string),
 	}
 
 	// Wire ephemeral auth when configured.
@@ -249,7 +249,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 }
 
 // setBaseHeaders applies the no-store + security + CSP headers. A non-empty
-// nonce is woven into the CSP style-src.
+// nonce is woven into the CSP script-src and style-src.
 func (s *Server) setBaseHeaders(w http.ResponseWriter, nonce string) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store, max-age=0")
@@ -288,8 +288,8 @@ func (s *Server) indexStore(version, body string) {
 // nonce. The transform runs per request, so transformed content never enters
 // the version-keyed index cache.
 func (s *Server) render(body, nonce string) string {
-	if s.transform != nil {
-		body = s.transform(body)
+	if s.indexTransform != nil {
+		body = s.indexTransform(body)
 	}
 	return injectNonce(body, nonce)
 }

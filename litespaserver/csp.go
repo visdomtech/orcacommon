@@ -61,7 +61,8 @@ var defaultStyleSrcs = []string{
 
 // cspRule builds the Content-Security-Policy header value using the provided
 // CSPConfig sources (falling back to defaults) and an optional per-request nonce.
-// When nonce is non-empty it is appended to style-src as 'nonce-<nonce>'.
+// When nonce is non-empty it is appended to both script-src and style-src as
+// 'nonce-<nonce>'.
 func cspRule(csp CSPConfig, nonce string) string {
 	fontSrcs := orDefault(csp.FontSrcs, defaultFontSrcs)
 	manifestSrcs := orDefault(csp.ManifestSrcs, defaultManifestSrcs)

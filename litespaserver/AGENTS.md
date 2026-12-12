@@ -1,6 +1,6 @@
 # Lite SPA Server
 
-Serves a CDN-hosted single-page app: resolves the live frontend version, fetches `index.html` and an allow-list of static files from a CDN, injects a per-request CSP nonce, and serves the result. Generic and reusable — no dependency on any specific application's configuration.
+Serves a CDN-hosted single-page app: resolves the live frontend version, fetches `index.html` and an allow-list of static files from a CDN, applies an optional caller-supplied index transform, injects a per-request CSP nonce, and serves the result. Generic and reusable — no dependency on any specific application's configuration.
 
 ## Architecture
 
@@ -17,16 +17,17 @@ Request → Server.ServeRoot()
          │    (has extension but not static → 404 with base headers)
          ├── Generate per-request CSP nonce (crypto/rand)
          ├── Embedded FS mode → read index.html from fs.FS
-         └── CDN mode
-              ├── Check in-memory indexCache (version-keyed, capacity 10)
-              └── fetcher.fetch() with singleflight collapse
-                   └── CDN response validated: 2xx + body contains CDN prefix
+         ├── CDN mode
+         │    ├── Check in-memory indexCache (version-keyed, capacity 10)
+         │    └── fetcher.fetch() with singleflight collapse
+         │         └── CDN response validated: 2xx + body contains CDN prefix
+         └── render(): IndexTransform (optional) → nonce substitution on every placeholder
 ```
 
 ## Components
 
 ### `Server` (`serve.go`)
-Entry point. Routes requests to static-file or SPA-index paths. Applies security headers (`Cache-Control: no-store`, `X-Frame-Options`, `Referrer-Policy`, `X-Content-Type-Options`, CSP). Owns the version-keyed `indexCache` (capacity 10, arbitrary eviction — not LRU) and `singleflight.Group` for CDN fetches.
+Entry point. Routes requests to static-file or SPA-index paths. Applies security headers (`Cache-Control: no-store`, `X-Frame-Options`, `Referrer-Policy`, `X-Content-Type-Options`, CSP). Owns the version-keyed `indexCache` (capacity 10, arbitrary eviction — not LRU) and `singleflight.Group` for CDN fetches. `render` applies `Config.IndexTransform` (when set) to every index.html response before nonce substitution, so `indexCache` only ever holds the raw CDN body and a per-request rewrite never invalidates it.
 
 Public methods: `ServeRoot(w, r)`, `RefreshVersion(ctx)`, `Manager() *Manager`, `FlushCache()`. `FlushCache` fully clears the index cache and is auto-called via `Manager.OnChange` after a version update — consumers should expect a cold-cache fetch on the next request after a version change.
 
@@ -55,11 +56,11 @@ Fetches `{cdn}/{version}/index.html` from the CDN. Validates: 2xx status AND res
 Serves an allow-list of static files. Paths support exact matches, single-segment globs (`/assets/*`), and recursive globs (`/assets/**`) via `doublestar`. Bounded in-memory cache (capacity 16, arbitrary eviction when at capacity), singleflight-guarded CDN fetches.
 
 ### CSP (`csp.go`)
-Builds the `Content-Security-Policy` header from `CSPConfig` allow-lists. Falls back to built-in defaults. Per-request nonce is appended to `style-src`. Nonce generated from `crypto/rand` (alphanumeric, length 12).
+Builds the `Content-Security-Policy` header from `CSPConfig` allow-lists. Falls back to built-in defaults. The per-request nonce is appended to both `script-src` and `style-src`. Nonce generated from `crypto/rand` (alphanumeric, length 12). A nonce makes `'unsafe-inline'` in the same directive ineffective (CSP3), so inline scripts and styles must carry the placeholder.
 
-`CSPConfig` also supports `Disable` (omit CSP header entirely) and `DisableAppendNonce` (omit per-request nonce from style-src).
+`CSPConfig` also supports `Disable` (omit CSP header entirely) and `DisableAppendNonce` (omit the per-request nonce; the policy is built around it, so the header is omitted entirely).
 
-> **SPA build contract:** The frontend build must emit `nonce="NONCE"` placeholders in inline style/script tags. The server replaces exactly the first occurrence per request with the generated nonce.
+> **SPA build contract:** The frontend build must emit a `nonce="NONCE"` attribute on every inline `<style>` and `<script>` in the shell. The server replaces every occurrence per request, and the double-quoted form is load-bearing for anything that executes: a missing attribute, `nonce='NONCE'`, or `nonce=NONCE` leaves that element outside the policy, with no `'unsafe-inline'` to fall back on.
 
 ## Configuration
 
@@ -71,6 +72,7 @@ litespaserver.Config{
     DefaultVersion:  "v1.0.0",                       // seeded into DB if absent
     CSP:             litespaserver.CSPConfig{...},   // optional CSP overrides
     EmbeddedContent: embeddedFS,                     // fs.FS for local dev (bypasses CDN + DB)
+    IndexTransform:  transformIndex,                 // optional per-request HTML rewrite; output must be trusted
     FrontendName:    "admin",                        // namespaces version key for multi-SPA
     PublicAuth:      &ephemeralauth.Config{...},     // optional ephemeral token auth
 }

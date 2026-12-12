@@ -38,6 +38,9 @@ type Server struct {
 	static   *staticRetriever
 	fetcher  *fetcher
 
+	// indexTransform optionally rewrites index.html before the nonce is applied.
+	indexTransform func(string) string
+
 	mu         sync.Mutex
 	indexCache map[string]string
 	sf         singleflight.Group
@@ -56,13 +59,14 @@ type Server struct {
 func NewServer(ctx context.Context, pool *pgxpool.Pool, cfg Config) *Server {
 	embedded := resolveEmbedded(cfg.EmbeddedContent)
 	s := &Server{
-		cdn:        cfg.CDNPrefix,
-		embedded:   embedded,
-		csp:        cfg.CSP,
-		manager:    NewManager(ctx, pool, cfg, embedded),
-		static:     newStaticRetriever(nil, cfg.StaticPaths),
-		fetcher:    newFetcher(nil),
-		indexCache: make(map[string]string),
+		cdn:            cfg.CDNPrefix,
+		embedded:       embedded,
+		csp:            cfg.CSP,
+		manager:        NewManager(ctx, pool, cfg, embedded),
+		static:         newStaticRetriever(nil, cfg.StaticPaths),
+		fetcher:        newFetcher(nil),
+		indexTransform: cfg.IndexTransform,
+		indexCache:     make(map[string]string),
 	}
 
 	// Wire ephemeral auth when configured.
@@ -211,13 +215,13 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(fallbackBody))
 			return
 		}
-		_, _ = w.Write([]byte(injectNonce(string(data), nonce)))
+		_, _ = w.Write([]byte(s.render(string(data), nonce)))
 		return
 	}
 
 	if cached, ok := s.indexLookup(version); ok {
 		w.Header().Set("X-fe-version-cache", version)
-		_, _ = w.Write([]byte(injectNonce(cached, nonce)))
+		_, _ = w.Write([]byte(s.render(cached, nonce)))
 		return
 	}
 
@@ -235,7 +239,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 	if result != nil {
 		fv := result.(fetchedVersion)
 		w.Header().Set("X-fe-version-url", fv.url)
-		_, _ = w.Write([]byte(injectNonce(fv.content, nonce)))
+		_, _ = w.Write([]byte(s.render(fv.content, nonce)))
 		return
 	}
 
@@ -245,7 +249,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 }
 
 // setBaseHeaders applies the no-store + security + CSP headers. A non-empty
-// nonce is woven into the CSP style-src.
+// nonce is woven into the CSP script-src and style-src.
 func (s *Server) setBaseHeaders(w http.ResponseWriter, nonce string) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store, max-age=0")
@@ -280,10 +284,22 @@ func (s *Server) indexStore(version, body string) {
 	s.indexCache[version] = body
 }
 
-// injectNonce replaces exactly the nonce="NONCE" attribute the SPA build emits
-// with the per-request nonce value.
+// render applies the caller-supplied index transform, then the per-request
+// nonce. The transform runs per request, so transformed content never enters
+// the version-keyed index cache.
+func (s *Server) render(body, nonce string) string {
+	if s.indexTransform != nil {
+		body = s.indexTransform(body)
+	}
+	return injectNonce(body, nonce)
+}
+
+// injectNonce replaces every nonce="NONCE" attribute the SPA build emits with
+// the per-request nonce value. The shell can carry more than one such element
+// (a JSON data island and an inline bootstrap script), and both must pass
+// script-src/style-src; a bare "NONCE" token elsewhere is left untouched.
 func injectNonce(body, nonce string) string {
-	return strings.Replace(body, `nonce="NONCE"`, `nonce="`+nonce+`"`, 1)
+	return strings.ReplaceAll(body, `nonce="NONCE"`, `nonce="`+nonce+`"`)
 }
 
 // PublicAuthHandler returns the ephemeral token issuance handler

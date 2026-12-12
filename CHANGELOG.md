@@ -6,6 +6,13 @@
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 
+## [0.18.0](https://github.com/visdomtech/orcacommon/compare/v0.17.0...v0.18.0) (2026-12-12)
+
+
+### Features
+
+* **litespaserver:** add an index HTML transform hook ([#49](https://github.com/visdomtech/orcacommon/issues/49)) ([d4158fc](https://github.com/visdomtech/orcacommon/commit/d4158fcfd4a99b893f1c89a98615f1f0d8fd97a1))
+
 ## [0.17.0](https://github.com/visdomtech/orcacommon/compare/v0.16.0...v0.17.0) (2026-12-06)
 
 

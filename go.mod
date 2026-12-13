@@ -1,6 +1,6 @@
 module github.com/visdomtech/orcacommon
 
-go 1.26.10
+go 1.27
 
 require (
 	ariga.io/atlas v1.4.0

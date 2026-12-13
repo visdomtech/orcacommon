@@ -6,6 +6,13 @@
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 
+## [0.18.1](https://github.com/visdomtech/orcacommon/compare/v0.18.0...v0.18.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* remove dev docs and upgrade go mods ([#50](https://github.com/visdomtech/orcacommon/issues/50)) ([af5015c](https://github.com/visdomtech/orcacommon/commit/af5015c424d34ee6559ea0b46cc3a49a2ea273e3))
+
 ## [0.18.0](https://github.com/visdomtech/orcacommon/compare/v0.17.0...v0.18.0) (2026-12-12)
 
 

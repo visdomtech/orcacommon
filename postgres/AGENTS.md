@@ -89,6 +89,8 @@ Three guards keep an incomplete installation from reaching a business endpoint:
 
 Known limitation: both locks are process-local, so two processes provisioning the same data path or the same binaries directory are not serialized. Extraction is deterministic and validation repairs a hollow tree, but a simultaneous first extraction can fail one of them with an extraction error.
 
+An instance started before this layout still runs from `embeddedRuntimePath(key)/bin/postgres`; nothing stops or migrates it. When the reuse path finds such a postmaster it logs at Info (`reused embedded Postgres still runs from the pre-fix runtime directory`), because only a restart moves it to the immutable binaries directory. Detection compares the process executable (`/proc/<pid>/exe`, falling back to `ps -p <pid> -o comm=`) with the symlink-resolved runtime path, and stays silent when the key has no pre-fix directory or the path cannot be read.
+
 ### `Migrator` / `runMigrations` (`migrate.go`)
 Atlas-based migration runner:
 - **`Migrator`** — bundles `fs.FS` (migration files). Constructed via `NewMigrator(migrationFiles fs.FS)`.

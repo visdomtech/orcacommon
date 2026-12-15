@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -727,6 +729,48 @@ func stopEmbeddedAfterFailure(key string, fallback embeddedInstance) {
 	stopWithForceKill(key, inst)
 }
 
+// noticeLegacyBinaries reports a reused postmaster that still runs from the pre-fix
+// per-key runtime directory, where the next provisioning pass used to wipe its
+// libraries. Such an instance works, but only a restart moves it to the immutable
+// binaries directory, so the developer is told instead of guessed at.
+func noticeLegacyBinaries(key string, pid int, dataPath string) {
+	if pid <= 0 {
+		return
+	}
+	exe := processExecutable(pid)
+	if exe == "" {
+		return
+	}
+	// The process reports its real path, so resolve the runtime directory before
+	// comparing: on macOS os.TempDir() reports /var/... while a process reports
+	// /private/var/.... A missing directory means this key never used the pre-fix
+	// layout.
+	legacyDir, err := filepath.EvalSymlinks(embeddedRuntimePath(key))
+	if err != nil {
+		return
+	}
+	if !strings.HasPrefix(exe, legacyDir+string(os.PathSeparator)) {
+		return
+	}
+
+	slog.Info("reused embedded Postgres still runs from the pre-fix runtime directory; restart it to use the immutable binaries directory",
+		"key", key, "pid", pid, "dataPath", dataPath, "executable", exe, "binariesPath", embeddedBinariesPath())
+}
+
+// processExecutable returns the executable path of pid, or "" when it cannot be
+// determined.
+func processExecutable(pid int) string {
+	if target, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
+		return target
+	}
+	// No /proc (macOS): ps reports the executable path in the comm column.
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // Connect returns a pgxpool.Pool for the given database URL.
 //
 // The key parameter identifies this connection for tracking embedded Postgres
@@ -811,6 +855,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 
 			// Read the PID for shutdown management.
 			_, _, reusedPID, _ := utils.CheckPIDFile(effectiveDataPath)
+			noticeLegacyBinaries(key, reusedPID, effectiveDataPath)
 
 			embeddedPGLock.Lock()
 			if shuttingDown.Load() {

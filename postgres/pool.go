@@ -690,8 +690,15 @@ var embeddedStartLock = struct {
 	locks map[string]*sync.Mutex
 }{locks: map[string]*sync.Mutex{}}
 
+// embeddedBinariesLock serializes installation validation and start against the
+// shared binaries directory. Validation deletes an incomplete tree for the
+// library to re-extract, and the library's extraction mutex is private, so two
+// starts would otherwise delete what the other is still extracting.
+var embeddedBinariesLock sync.Mutex
+
 // lockEmbeddedStart blocks until dataPath is exclusively held and returns the
-// release function. Lock order is data-path lock, then embeddedPGLock.
+// release function. Lock order is data-path lock, then the binaries lock, then
+// embeddedPGLock.
 func lockEmbeddedStart(dataPath string) (unlock func()) {
 	embeddedStartLock.mu.Lock()
 	mu, ok := embeddedStartLock.locks[dataPath]
@@ -855,8 +862,13 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 
 			// A tree left behind by an interrupted extraction is hollow but
 			// plausible: the library skips extraction while bin/pg_ctl exists.
-			// Remove such a tree so Start() re-extracts it.
+			// Remove such a tree so Start() re-extracts it. The binaries are
+			// shared by every data path, so the lock stays held until Start
+			// returns: otherwise this deletion can strip a tree another start is
+			// still extracting.
 			binariesDir := embeddedBinariesPath()
+			embeddedBinariesLock.Lock()
+			defer embeddedBinariesLock.Unlock()
 			if err := ensureEmbeddedBinaries(binariesDir); err != nil {
 				cleanup()
 				return nil, err
@@ -1051,7 +1063,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 		if probeErr != nil {
 			pool.Close()
 			stopEmbeddedAfterFailure(key, embeddedInstance{pid: embeddedPID, dataPath: effectiveDataPath, ownsDataPath: ownsData, runtimePath: runtimeDir, logFile: embeddedLogFile})
-			return nil, fmt.Errorf("embedded Postgres cannot load plpgsql (incomplete installation at %s): %w", embeddedBinariesPath(), probeErr)
+			return nil, fmt.Errorf("embedded Postgres cannot load plpgsql (incomplete installation at %s; instance stopped, so the next start repairs it): %w", embeddedBinariesPath(), probeErr)
 		}
 	}
 

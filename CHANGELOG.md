@@ -6,6 +6,13 @@
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 
+## [0.18.2](https://github.com/visdomtech/orcacommon/compare/v0.18.1...v0.18.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **postgres:** keep embedded Postgres binaries out of the wiped runtime dir ([#52](https://github.com/visdomtech/orcacommon/issues/52)) ([2561bf6](https://github.com/visdomtech/orcacommon/commit/2561bf65f36ce3625f62ba9243cf13b28825ee03))
+
 ## [0.18.1](https://github.com/visdomtech/orcacommon/compare/v0.18.0...v0.18.1) (2026-12-13)
 
 

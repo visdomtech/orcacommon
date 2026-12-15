@@ -711,16 +711,13 @@ func lockEmbeddedStart(dataPath string) (unlock func()) {
 func stopEmbeddedAfterFailure(key string, fallback embeddedInstance) {
 	embeddedPGLock.Lock()
 	inst, registered := embeddedInstances[key]
-	if registered {
-		delete(embeddedInstances, key)
-	}
+	delete(embeddedInstances, key)
 	embeddedPGLock.Unlock()
 
-	if registered {
-		stopWithForceKill(key, inst)
-		return
+	if !registered {
+		inst = fallback
 	}
-	stopWithForceKill(key, fallback)
+	stopWithForceKill(key, inst)
 }
 
 // Connect returns a pgxpool.Pool for the given database URL.
@@ -847,15 +844,21 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 				return nil, fmt.Errorf("create runtime directory: %w", err)
 			}
 
+			// cleanup removes what this branch created: the runtime scratch
+			// directory and, when Connect created it, the data directory.
+			cleanup := func() {
+				_ = os.RemoveAll(runtimeDir)
+				if ownsData {
+					_ = os.RemoveAll(effectiveDataPath)
+				}
+			}
+
 			// A tree left behind by an interrupted extraction is hollow but
 			// plausible: the library skips extraction while bin/pg_ctl exists.
 			// Remove such a tree so Start() re-extracts it.
 			binariesDir := embeddedBinariesPath()
 			if err := ensureEmbeddedBinaries(binariesDir); err != nil {
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, err
 			}
 
@@ -865,7 +868,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			// during initdb, but our probe runs before that.
 			if !ownsData {
 				if mkErr := os.MkdirAll(effectiveDataPath, 0o700); mkErr != nil {
-					_ = os.RemoveAll(runtimeDir)
+					cleanup()
 					return nil, fmt.Errorf("create data path directory: %w", mkErr)
 				}
 			}
@@ -886,10 +889,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			// Pre-check data path writability to fail fast instead of
 			// hanging in initdb when the path is not writable.
 			if probeFile, probeErr := os.Create(filepath.Join(effectiveDataPath, ".orcacommon-probe")); probeErr != nil {
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("unable to init database: data path not writable: %s: %w", effectiveDataPath, probeErr)
 			} else {
 				_ = probeFile.Close()
@@ -901,10 +901,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			logFilePath := filepath.Join(effectiveDataPath, "embedded-postgres.log")
 			logFile, logErr := os.Create(logFilePath)
 			if logErr != nil {
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("create embedded postgres log file: %w", logErr)
 			}
 			cfg = cfg.Logger(logFile)
@@ -929,11 +926,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 
 			if startErr != nil {
 				_ = logFile.Close()
-				// Clean up directories we created.
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("start embedded postgres: %w", startErr)
 			}
 
@@ -943,10 +936,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 				// Cannot manage shutdown without PID; stop now.
 				_ = postgres.Stop()
 				_ = logFile.Close()
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("read postmaster.pid after start: %w", pidErr)
 			}
 			embeddedPID = pid

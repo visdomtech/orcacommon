@@ -13,8 +13,10 @@ OpenPool(ctx, dbcfg, migrator)
          │
          ├── "postgres:embedded:" prefix
          │    └── Provision embedded Postgres (fergusstrange/embedded-postgres)
+         │         ├── Per-data-path lock (probe and start never interleave)
          │         ├── Reuse existing instance (check PID file + port liveness)
-         │         └── Or start new instance on a free port
+         │         ├── Or validate the shared binaries tree, then start on a free port
+         │         └── plpgsql probe (fail fast when the installation is incomplete)
          │
          ├── "postgres:tc:" prefix
          │    └── Provision TestContainer (postgres Docker image)
@@ -65,9 +67,29 @@ Runtime teardown for one keyed pool created by `OpenPoolWithKey` — no process 
 
 ### `Connect` (`pool.go`)
 Low-level connection function. Detects three special URL prefixes:
-- **`postgres:embedded:`** — starts an embedded Postgres instance. Query params: `?datapath=`, `?user=`, `?password=`, `?name=`. Reuses existing instances by checking PID file liveness + port. When reusing, `ensureDatabaseExists` creates the target database if absent (embedded-postgres only runs `createdb` during initial `initdb`).
+- **`postgres:embedded:`** — starts an embedded Postgres instance. Query params: `?datapath=`, `?user=`, `?password=`, `?name=`. Reuses existing instances by checking PID file liveness + port. When reusing, `ensureDatabaseExists` creates the target database if absent (embedded-postgres only runs `createdb` during initial `initdb`). See [Embedded Postgres layout](#embedded-postgres-layout-poolgo) for the binaries/runtime split, installation validation, the plpgsql probe, and locking.
 - **`postgres:tc:`** — starts a TestContainer (default image: `postgres:17.5`). Optional image tag: `postgres:tc:16` → `postgres:16`.
 - **Standard URL** — connects directly via `pgxpool.New`.
+
+### Embedded Postgres layout (`pool.go`)
+
+`embedded-postgres` deletes its runtime directory as the first action of `Start()` and extracts binaries into `BinariesPath`. With `BinariesPath` unset the library reuses the runtime directory, so the libraries a running postmaster loads on demand sit inside the directory every start wipes. `orcacommon` keeps them apart:
+
+| Path | Contents | Lifetime |
+|---|---|---|
+| `embeddedBinariesPath()`: `~/.embedded-postgres-go/extracted/<version>` | `bin/`, `lib/postgresql/`, `share/postgresql/` | Immutable and shared by every pool key. Version-scoped, because the library re-runs `initdb` when a data directory's `PG_VERSION` does not match the pinned version. |
+| `embeddedRuntimePath(key)`: `$TMPDIR/orcacommon-embedded-pg/<key>` | Library scratch: the transient `initdb` password file | Wiped by `Start()`, removed on stop and on every failure path. Never holds binaries. |
+| `DataPath` (`?datapath=`) | The cluster | Never deleted by `Start()`; removed on stop only when `Connect` created it. |
+
+Three guards keep an incomplete installation from reaching a business endpoint:
+
+1. **Validation before start** — `ensureEmbeddedBinaries` requires `bin/{pg_ctl,initdb,postgres}`, `lib/postgresql/plpgsql.*`, `share/postgresql/extension/plpgsql.control`, and `share/postgresql/timezonesets/Default`. A tree that exists but lacks them is logged at Warn and removed, so `Start()` re-extracts it. A missing directory is left to the library, which treats it as a first run.
+2. **Capability probe after connect** — `DO $$ BEGIN END $$` is plpgsql, so it fails exactly when the server cannot load its libraries. It runs on every embedded `Connect`, including the reuse path where validation never runs. On failure the pool is closed, the instance is stopped (the next start repairs the tree), and `Connect` returns an error naming `plpgsql` and the binaries path.
+3. **Per-data-path lock and binaries lock** — `lockEmbeddedStart` serializes probe → start → register per data path inside the process, so two concurrent `Connect` calls cannot both conclude "not running" and race two provisionings onto one directory. The shared binaries directory has its own `embeddedBinariesLock`, held from validation through `Start()`, because the library's extraction mutex is private: without it, one start's validation could delete a tree another start is still extracting. The cost is that embedded starts in one process run one at a time. Lock order is data-path lock, then binaries lock, then `embeddedPGLock`; none is held while waiting for another.
+
+Known limitation: both locks are process-local, so two processes provisioning the same data path or the same binaries directory are not serialized. Extraction is deterministic and validation repairs a hollow tree, but a simultaneous first extraction can fail one of them with an extraction error.
+
+An instance started before this layout still runs from `embeddedRuntimePath(key)/bin/postgres`; nothing stops or migrates it. When the reuse path finds such a postmaster it logs at Info (`reused embedded Postgres still runs from the pre-fix runtime directory`), because only a restart moves it to the immutable binaries directory. Detection compares the process executable (`/proc/<pid>/exe`, falling back to `ps -p <pid> -o comm=`) with the symlink-resolved runtime path, and stays silent when the key has no pre-fix directory or the path cannot be read.
 
 ### `Migrator` / `runMigrations` (`migrate.go`)
 Atlas-based migration runner:

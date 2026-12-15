@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,7 +142,7 @@ type embeddedInstance struct {
 	pid          int      // Postgres process PID; 0 means no process to stop
 	dataPath     string   // Postgres data directory (for PID file verification and cleanup)
 	ownsDataPath bool     // true when Connect auto-created the data directory (cleaned up on stop)
-	runtimePath  string   // library runtime directory containing binaries and pwfile (cleaned up on stop)
+	runtimePath  string   // library scratch directory holding the transient initdb password file (cleaned up on stop)
 	logFile      *os.File // server output log file under dataPath (closed on stop; nil for reused instances)
 }
 
@@ -599,21 +601,174 @@ func openCloudSQL(ctx context.Context, dbcfg DBConfig, entry *registryEntry) (*p
 	return pool, nil
 }
 
-// embeddedRuntimePath returns the runtime directory for an embedded Postgres
-// instance identified by key. This directory holds the library's extracted
-// binaries and password file.
+// embeddedRuntimePath returns the scratch directory for an embedded Postgres
+// instance identified by key. The library writes its transient initdb password
+// file here and removes it after initdb; the binaries live in
+// embeddedBinariesPath, outside this directory, so the library's unconditional
+// os.RemoveAll(runtimePath) in Start() cannot strip libraries a live server loads.
 func embeddedRuntimePath(key string) string {
 	return filepath.Join(os.TempDir(), "orcacommon-embedded-pg", key)
 }
 
-// embeddedBinariesPath returns the directory where the embedded-postgres
-// library caches extracted binaries.
+// embeddedPGVersion is the Postgres version whose binaries are provisioned. The
+// binaries directory is version-scoped because the library re-runs initdb when a
+// data directory's PG_VERSION does not match this version, so mixing two
+// versions in one shared directory would silently rebuild the developer's cluster.
+const embeddedPGVersion = embeddedpostgres.V18
+
+// embeddedProbeTimeout bounds the plpgsql capability probe run after a pool to
+// an embedded Postgres instance is opened.
+const embeddedProbeTimeout = 5 * time.Second
+
+// embeddedBinariesPath returns the immutable, version-scoped directory the
+// embedded-postgres binaries are extracted into. All pool keys share it and no
+// provisioning pass deletes it: a running postmaster loads its libraries from
+// this tree on demand, so removing it under a live server breaks plpgsql and
+// every other extension.
 func embeddedBinariesPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(os.TempDir(), ".embedded-postgres-go", "extracted")
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".embedded-postgres-go", "extracted", string(embeddedPGVersion))
 	}
-	return filepath.Join(home, ".embedded-postgres-go", "extracted")
+	return filepath.Join(os.TempDir(), ".embedded-postgres-go", "extracted", string(embeddedPGVersion))
+}
+
+// ensureEmbeddedBinaries reports a usable embedded-postgres installation,
+// deleting a hollow one so the library re-extracts it on the next Start. A
+// missing directory is left to the library, which treats it as a first run.
+func ensureEmbeddedBinaries(dir string) error {
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect embedded Postgres installation %s: %w", dir, err)
+	}
+
+	// The library skips extraction whenever bin/pg_ctl exists, so a tree
+	// interrupted mid-extraction (directories present, files missing) would
+	// otherwise be used forever. timezonesets/Default is listed because its
+	// absence fails startup with a misleading "invalid value for parameter
+	// timezone_abbreviations" error.
+	required := []string{
+		filepath.Join("bin", "pg_ctl"),
+		filepath.Join("bin", "initdb"),
+		filepath.Join("bin", "postgres"),
+		filepath.Join("share", "postgresql", "extension", "plpgsql.control"),
+		filepath.Join("share", "postgresql", "timezonesets", "Default"),
+	}
+	var missing []string
+	for _, rel := range required {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			missing = append(missing, rel)
+		}
+	}
+	// plpgsql ships as .dylib, .so, or .dll, so the name is matched by prefix.
+	plpgsqlPresent := false
+	if entries, err := os.ReadDir(filepath.Join(dir, "lib", "postgresql")); err == nil {
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "plpgsql.") {
+				plpgsqlPresent = true
+				break
+			}
+		}
+	}
+	if !plpgsqlPresent {
+		missing = append(missing, filepath.Join("lib", "postgresql", "plpgsql.*"))
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	slog.Warn("embedded Postgres installation is incomplete, removing it for re-extraction", "path", dir, "missing", missing)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove hollow embedded Postgres installation %s: %w", dir, err)
+	}
+	return nil
+}
+
+// embeddedStartLock serializes embedded provisioning per data path inside this
+// process: the reuse probe and Start() must not interleave, or two callers both
+// conclude "not running" and race two provisionings onto one directory.
+var embeddedStartLock = struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}{locks: map[string]*sync.Mutex{}}
+
+// embeddedBinariesLock serializes installation validation and start against the
+// shared binaries directory. Validation deletes an incomplete tree for the
+// library to re-extract, and the library's extraction mutex is private, so two
+// starts would otherwise delete what the other is still extracting.
+var embeddedBinariesLock sync.Mutex
+
+// lockEmbeddedStart blocks until dataPath is exclusively held and returns the
+// release function. Lock order is data-path lock, then the binaries lock, then
+// embeddedPGLock.
+func lockEmbeddedStart(dataPath string) (unlock func()) {
+	embeddedStartLock.mu.Lock()
+	mu, ok := embeddedStartLock.locks[dataPath]
+	if !ok {
+		mu = &sync.Mutex{}
+		embeddedStartLock.locks[dataPath] = mu
+	}
+	embeddedStartLock.mu.Unlock()
+
+	mu.Lock()
+	return mu.Unlock
+}
+
+// stopEmbeddedAfterFailure stops the embedded instance registered under key, or
+// the instance described by fallback when nothing is registered yet. It is used
+// when a provisioned server cannot serve this pool.
+func stopEmbeddedAfterFailure(key string, fallback embeddedInstance) {
+	embeddedPGLock.Lock()
+	inst, registered := embeddedInstances[key]
+	delete(embeddedInstances, key)
+	embeddedPGLock.Unlock()
+
+	if !registered {
+		inst = fallback
+	}
+	stopWithForceKill(key, inst)
+}
+
+// noticeLegacyBinaries reports a reused postmaster that still runs from the pre-fix
+// per-key runtime directory, where the next provisioning pass used to wipe its
+// libraries. Such an instance works, but only a restart moves it to the immutable
+// binaries directory, so the developer is told instead of guessed at.
+func noticeLegacyBinaries(key string, pid int, dataPath string) {
+	if pid <= 0 {
+		return
+	}
+	exe := processExecutable(pid)
+	if exe == "" {
+		return
+	}
+	// The process reports its real path, so resolve the runtime directory before
+	// comparing: on macOS os.TempDir() reports /var/... while a process reports
+	// /private/var/.... A missing directory means this key never used the pre-fix
+	// layout.
+	legacyDir, err := filepath.EvalSymlinks(embeddedRuntimePath(key))
+	if err != nil {
+		return
+	}
+	if !strings.HasPrefix(exe, legacyDir+string(os.PathSeparator)) {
+		return
+	}
+
+	slog.Info("reused embedded Postgres still runs from the pre-fix runtime directory; restart it to use the immutable binaries directory",
+		"key", key, "pid", pid, "dataPath", dataPath, "executable", exe, "binariesPath", embeddedBinariesPath())
+}
+
+// processExecutable returns the executable path of pid, or "" when it cannot be
+// determined.
+func processExecutable(pid int) string {
+	if target, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
+		return target
+	}
+	// No /proc (macOS): ps reports the executable path in the comm column.
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // Connect returns a pgxpool.Pool for the given database URL.
@@ -631,10 +786,18 @@ func embeddedBinariesPath() string {
 // the data path) are registered for graceful shutdown and will be stopped
 // (SIGTERM → SIGKILL) when the application exits via WaitForGracefulShutdown.
 //
+// An embedded instance is validated before the pool is returned: a missing or
+// incomplete binaries installation is repaired before start, and plpgsql is
+// probed after connect. An installation that cannot serve plpgsql fails here,
+// with the instance stopped, instead of on the first statement that needs it.
+//
 // If dbURL starts with "postgres:tc:", it spins up a Testcontainer automatically.
 // The testcontainer process lifetime is managed by the Docker daemon; callers
 // should invoke pool.Close() when done with the connection.
 func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, error) {
+	// Captured before dbURL is rewritten to a postgres:// URL below.
+	isEmbedded := IsEmbeddedPostgres(dbURL)
+
 	var tcContainer testcontainers.Container
 	var effectiveDataPath string
 	var embeddedPID int
@@ -642,7 +805,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 	var runtimeDir string
 	var embeddedLogFile *os.File // server-output log file; closed via stopWithForceKill or fallback cleanup
 
-	if IsEmbeddedPostgres(dbURL) {
+	if isEmbedded {
 		if shuttingDown.Load() {
 			return nil, fmt.Errorf("embedded Postgres unavailable: shutdown in progress")
 		}
@@ -661,10 +824,29 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			opts.dbName = "test"
 		}
 
+		// Resolve the data path before probing so the per-data-path lock has a
+		// stable key. The directory itself is created in the start branch, after
+		// the runtime directory exists to be cleaned up on failure.
+		effectiveDataPath = opts.dataPath
+		if effectiveDataPath == "" {
+			ownsData = true
+			var err error
+			effectiveDataPath, err = os.MkdirTemp("", "embedded-pg-*")
+			if err != nil {
+				return nil, fmt.Errorf("create temp data path: %w", err)
+			}
+		}
+
+		// Hold the data path for the whole probe → start → register section so a
+		// concurrent Connect cannot probe "not running" while this call is about
+		// to provision onto the same directory.
+		unlock := lockEmbeddedStart(effectiveDataPath)
+		defer unlock()
+
 		// Check if an embedded Postgres is already running at the data path.
 		// If so, reuse it instead of starting a new instance.
-		if running, existingPort := utils.ReuseEmbeddedPG(opts.dataPath); running {
-			slog.Info("reusing existing embedded Postgres", "key", key, "dataPath", opts.dataPath, "port", existingPort)
+		if running, existingPort := utils.ReuseEmbeddedPG(effectiveDataPath); running {
+			slog.Info("reusing existing embedded Postgres", "key", key, "dataPath", effectiveDataPath, "port", existingPort)
 			// When reusing an existing data directory, the target database may not
 			// exist (embedded-postgres only creates it during initial initdb).
 			if err := ensureDatabaseExists("127.0.0.1", existingPort, opts.dbUser, opts.dbPassword, opts.dbName); err != nil {
@@ -672,7 +854,8 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			}
 
 			// Read the PID for shutdown management.
-			_, _, reusedPID, _ := utils.CheckPIDFile(opts.dataPath)
+			_, _, reusedPID, _ := utils.CheckPIDFile(effectiveDataPath)
+			noticeLegacyBinaries(key, reusedPID, effectiveDataPath)
 
 			embeddedPGLock.Lock()
 			if shuttingDown.Load() {
@@ -684,7 +867,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 				slog.Warn("replacing existing embedded Postgres entry", "key", key)
 				old = &prev
 			}
-			embeddedInstances[key] = embeddedInstance{pid: reusedPID, dataPath: opts.dataPath}
+			embeddedInstances[key] = embeddedInstance{pid: reusedPID, dataPath: effectiveDataPath}
 			embeddedPGLock.Unlock()
 			if old != nil {
 				stopWithForceKill(key, *old)
@@ -696,19 +879,15 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 		} else {
 			port, err := utils.GetFreePort()
 			if err != nil {
+				if ownsData {
+					_ = os.RemoveAll(effectiveDataPath)
+				}
 				return nil, fmt.Errorf("get free port: %w", err)
 			}
 
-			effectiveDataPath = opts.dataPath
-			if effectiveDataPath == "" {
-				ownsData = true
-				effectiveDataPath, err = os.MkdirTemp("", "embedded-pg-*")
-				if err != nil {
-					return nil, fmt.Errorf("create temp data path: %w", err)
-				}
-			}
-
-			// Create the runtime directory for the library's binaries and pwfile.
+			// Create the runtime directory for the library's transient pwfile.
+			// The binaries live in embeddedBinariesPath, which Start() never
+			// deletes.
 			runtimeDir = embeddedRuntimePath(key)
 			if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
 				if ownsData {
@@ -717,17 +896,28 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 				return nil, fmt.Errorf("create runtime directory: %w", err)
 			}
 
-			cfg := embeddedpostgres.DefaultConfig().
-				Username(opts.dbUser).
-				Password(opts.dbPassword).
-				Database(opts.dbName).
-				Port(uint32(port)).
-				Version(embeddedpostgres.V18).
-				DataPath(effectiveDataPath).
-				RuntimePath(runtimeDir)
+			// cleanup removes what this branch created: the runtime scratch
+			// directory and, when Connect created it, the data directory.
+			cleanup := func() {
+				_ = os.RemoveAll(runtimeDir)
+				if ownsData {
+					_ = os.RemoveAll(effectiveDataPath)
+				}
+			}
 
-			slog.Info("starting new embedded postgres with options", "DataPath", effectiveDataPath, "RuntimePath", runtimeDir,
-				"user", opts.dbUser, "dbName", opts.dbName, "port", port)
+			// A tree left behind by an interrupted extraction is hollow but
+			// plausible: the library skips extraction while bin/pg_ctl exists.
+			// Remove such a tree so Start() re-extracts it. The binaries are
+			// shared by every data path, so the lock stays held until Start
+			// returns: otherwise this deletion can strip a tree another start is
+			// still extracting.
+			binariesDir := embeddedBinariesPath()
+			embeddedBinariesLock.Lock()
+			defer embeddedBinariesLock.Unlock()
+			if err := ensureEmbeddedBinaries(binariesDir); err != nil {
+				cleanup()
+				return nil, err
+			}
 
 			// Ensure the data path directory exists before probing writability.
 			// When the caller supplies a data path, it may not exist yet
@@ -735,18 +925,28 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			// during initdb, but our probe runs before that.
 			if !ownsData {
 				if mkErr := os.MkdirAll(effectiveDataPath, 0o700); mkErr != nil {
-					_ = os.RemoveAll(runtimeDir)
+					cleanup()
 					return nil, fmt.Errorf("create data path directory: %w", mkErr)
 				}
 			}
 
+			cfg := embeddedpostgres.DefaultConfig().
+				Username(opts.dbUser).
+				Password(opts.dbPassword).
+				Database(opts.dbName).
+				Port(uint32(port)).
+				Version(embeddedPGVersion).
+				BinariesPath(binariesDir).
+				DataPath(effectiveDataPath).
+				RuntimePath(runtimeDir)
+
+			slog.Info("starting new embedded postgres with options", "DataPath", effectiveDataPath, "RuntimePath", runtimeDir,
+				"BinariesPath", binariesDir, "user", opts.dbUser, "dbName", opts.dbName, "port", port)
+
 			// Pre-check data path writability to fail fast instead of
 			// hanging in initdb when the path is not writable.
 			if probeFile, probeErr := os.Create(filepath.Join(effectiveDataPath, ".orcacommon-probe")); probeErr != nil {
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("unable to init database: data path not writable: %s: %w", effectiveDataPath, probeErr)
 			} else {
 				_ = probeFile.Close()
@@ -758,10 +958,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			logFilePath := filepath.Join(effectiveDataPath, "embedded-postgres.log")
 			logFile, logErr := os.Create(logFilePath)
 			if logErr != nil {
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("create embedded postgres log file: %w", logErr)
 			}
 			cfg = cfg.Logger(logFile)
@@ -786,11 +983,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 
 			if startErr != nil {
 				_ = logFile.Close()
-				// Clean up directories we created.
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("start embedded postgres: %w", startErr)
 			}
 
@@ -800,10 +993,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 				// Cannot manage shutdown without PID; stop now.
 				_ = postgres.Stop()
 				_ = logFile.Close()
-				_ = os.RemoveAll(runtimeDir)
-				if ownsData {
-					_ = os.RemoveAll(effectiveDataPath)
-				}
+				cleanup()
 				return nil, fmt.Errorf("read postmaster.pid after start: %w", pidErr)
 			}
 			embeddedPID = pid
@@ -894,24 +1084,32 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		if embeddedPID > 0 {
-			// Look up the instance we just registered and use the shared
-			// stop-with-force-kill path instead of bare process kill.
-			embeddedPGLock.Lock()
-			inst, exists := embeddedInstances[key]
-			if exists {
-				delete(embeddedInstances, key)
-			}
-			embeddedPGLock.Unlock()
-			if exists {
-				stopWithForceKill(key, inst)
-			} else {
-				stopWithForceKill(key, embeddedInstance{pid: embeddedPID, dataPath: effectiveDataPath, ownsDataPath: ownsData, runtimePath: runtimeDir, logFile: embeddedLogFile})
-			}
+			// Use the shared stop-with-force-kill path instead of a bare
+			// process kill.
+			stopEmbeddedAfterFailure(key, embeddedInstance{pid: embeddedPID, dataPath: effectiveDataPath, ownsDataPath: ownsData, runtimePath: runtimeDir, logFile: embeddedLogFile})
 		}
 		if tcContainer != nil {
 			_ = tcContainer.Terminate(context.Background())
 		}
 		return nil, fmt.Errorf("open pool: %w", err)
+	}
+
+	if isEmbedded {
+		// A DO block is a plpgsql statement, so it fails exactly when the server
+		// cannot load the libraries under embeddedBinariesPath. This is the only
+		// guard on the reuse path, where ensureEmbeddedBinaries never runs, and it
+		// turns a silently degraded server into a startup error.
+		//
+		// The probe keeps its own deadline: an already-expired caller context must
+		// not be reported as a broken installation.
+		probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(ctx), embeddedProbeTimeout)
+		_, probeErr := pool.Exec(probeCtx, `DO $$ BEGIN END $$`)
+		cancelProbe()
+		if probeErr != nil {
+			pool.Close()
+			stopEmbeddedAfterFailure(key, embeddedInstance{pid: embeddedPID, dataPath: effectiveDataPath, ownsDataPath: ownsData, runtimePath: runtimeDir, logFile: embeddedLogFile})
+			return nil, fmt.Errorf("embedded Postgres cannot load plpgsql (incomplete installation at %s; instance stopped, so the next start repairs it): %w", embeddedBinariesPath(), probeErr)
+		}
 	}
 
 	return pool, nil

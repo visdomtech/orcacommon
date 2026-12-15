@@ -125,10 +125,6 @@ var (
 	// start (including initdb). Exported as a var for test overrides.
 	startTimeout = 30 * time.Second
 
-	// embeddedProbeTimeout bounds the plpgsql capability probe run after a pool
-	// to an embedded Postgres instance is opened.
-	embeddedProbeTimeout = 5 * time.Second
-
 	// shutdownDone is closed when gracefulShutdown completes, allowing
 	// consuming applications to block in WaitForGracefulShutdown until
 	// all cleanup (pool closing, embedded Postgres stop) has finished.
@@ -618,6 +614,10 @@ func embeddedRuntimePath(key string) string {
 // versions in one shared directory would silently rebuild the developer's cluster.
 const embeddedPGVersion = embeddedpostgres.V18
 
+// embeddedProbeTimeout bounds the plpgsql capability probe run after a pool to
+// an embedded Postgres instance is opened.
+const embeddedProbeTimeout = 5 * time.Second
+
 // embeddedBinariesPath returns the immutable, version-scoped directory the
 // embedded-postgres binaries are extracted into. All pool keys share it and no
 // provisioning pass deletes it: a running postmaster loads its libraries from
@@ -658,17 +658,24 @@ func ensureEmbeddedBinaries(dir string) error {
 			missing = append(missing, rel)
 		}
 	}
-	// plpgsql ships as .dylib, .so, or .dll, so it is matched by glob.
-	if libs, err := filepath.Glob(filepath.Join(dir, "lib", "postgresql", "plpgsql.*")); err != nil {
-		return fmt.Errorf("inspect plpgsql library under %s: %w", dir, err)
-	} else if len(libs) == 0 {
+	// plpgsql ships as .dylib, .so, or .dll, so the name is matched by prefix.
+	plpgsqlPresent := false
+	if entries, err := os.ReadDir(filepath.Join(dir, "lib", "postgresql")); err == nil {
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "plpgsql.") {
+				plpgsqlPresent = true
+				break
+			}
+		}
+	}
+	if !plpgsqlPresent {
 		missing = append(missing, filepath.Join("lib", "postgresql", "plpgsql.*"))
 	}
 	if len(missing) == 0 {
 		return nil
 	}
 
-	slog.Warn("embedded Postgres installation is hollow, removing it for re-extraction", "path", dir, "missing", missing)
+	slog.Warn("embedded Postgres installation is incomplete, removing it for re-extraction", "path", dir, "missing", missing)
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove hollow embedded Postgres installation %s: %w", dir, err)
 	}
@@ -730,6 +737,11 @@ func stopEmbeddedAfterFailure(key string, fallback embeddedInstance) {
 // Reused embedded Postgres instances (detected via an existing postmaster.pid at
 // the data path) are registered for graceful shutdown and will be stopped
 // (SIGTERM → SIGKILL) when the application exits via WaitForGracefulShutdown.
+//
+// An embedded instance is validated before the pool is returned: a missing or
+// incomplete binaries installation is repaired before start, and plpgsql is
+// probed after connect. An installation that cannot serve plpgsql fails here,
+// with the instance stopped, instead of on the first statement that needs it.
 //
 // If dbURL starts with "postgres:tc:", it spins up a Testcontainer automatically.
 // The testcontainer process lifetime is managed by the Docker daemon; callers
@@ -818,6 +830,9 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 		} else {
 			port, err := utils.GetFreePort()
 			if err != nil {
+				if ownsData {
+					_ = os.RemoveAll(effectiveDataPath)
+				}
 				return nil, fmt.Errorf("get free port: %w", err)
 			}
 
@@ -1037,7 +1052,10 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 		// cannot load the libraries under embeddedBinariesPath. This is the only
 		// guard on the reuse path, where ensureEmbeddedBinaries never runs, and it
 		// turns a silently degraded server into a startup error.
-		probeCtx, cancelProbe := context.WithTimeout(ctx, embeddedProbeTimeout)
+		//
+		// The probe keeps its own deadline: an already-expired caller context must
+		// not be reported as a broken installation.
+		probeCtx, cancelProbe := context.WithTimeout(context.WithoutCancel(ctx), embeddedProbeTimeout)
 		_, probeErr := pool.Exec(probeCtx, `DO $$ BEGIN END $$`)
 		cancelProbe()
 		if probeErr != nil {

@@ -57,8 +57,8 @@ Implements `slog.LogValuer` (password redacted).
 ### `OpenPool` / `OpenPoolWithKey` (`pool.go`)
 Process-wide singleton pool (or keyed pools for multi-database setups). Double-checked locking on a global map. Pool creation flow via `createPool`: connect → migrate → cache on success. On migration failure, the pool is closed and the error propagated — the pool is **not** cached (all-or-nothing). Uses pgxpool defaults (MaxConns = `runtime.NumCPU()`); consumers needing custom pool sizing should configure `pgxpool.Config` directly.
 
-### `ClosePoolWithKey` (`pool.go`)
-Runtime teardown for one keyed pool created by `OpenPoolWithKey` — no process exit required.
+### `ClosePoolWithKey` / `ClosePools` (`pool.go`)
+Runtime teardown for one keyed pool, or all currently registered keys, created by `OpenPoolWithKey` — no process exit required.
 - **Empty key** → error `non-empty key is required` (mirrors `OpenPoolWithKey`).
 - **Unknown key** → silent no-op, returns `nil` (idempotent, safe in `defer`).
 - **Known key** → the cached `pgxpool` is removed from `keyedPools` and closed, then the embedded Postgres entry registered under the same key by `Connect` is removed from `embeddedInstances` and stopped through the shared `stopWithForceKill` path (SIGTERM → `pg.Stop()` → SIGKILL fallback → stale `postmaster.pid` cleanup).

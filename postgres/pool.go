@@ -252,8 +252,8 @@ func resolvePool(ctx context.Context, dbcfg DBConfig, key string) (*pgxpool.Pool
 // It closes the cached pgxpool, releases acquired resources (Cloud SQL dialers,
 // test containers) in reverse acquisition order, and stops the embedded Postgres
 // instance registered under the same key. The pool is closed before resources
-// are released and before the embedded instance is stopped, matching graceful
-// shutdown ordering. An empty key returns an error. An unknown key is a silent
+// are released and before the embedded instance is stopped, matching
+// ClosePools ordering. An empty key returns an error. An unknown key is a silent
 // no-op and returns nil. After a successful close, OpenPoolWithKey with the
 // same key creates a fresh pool.
 //
@@ -685,8 +685,9 @@ func processExecutable(pid int) string {
 // Connect returns a pgxpool.Pool for the given database URL.
 //
 // The key parameter identifies this connection for tracking embedded Postgres
-// instances used during graceful shutdown. When called via OpenPoolWithKey the
-// key is the pool key; direct callers should supply a unique non-empty string.
+// instances released by ClosePoolWithKey or ClosePools. When called via
+// OpenPoolWithKey the key is the pool key; direct callers should supply a unique
+// non-empty string.
 //
 // If dbURL starts with "postgres:embedded:", it spins up an embedded Postgres instance automatically.
 // Query parameters after the prefix are parsed as options (e.g. "?datapath=/tmp/pgdata" sets the
@@ -703,8 +704,8 @@ func processExecutable(pid int) string {
 // with the instance stopped, instead of on the first statement that needs it.
 //
 // If dbURL starts with "postgres:tc:", it spins up a Testcontainer automatically.
-// The testcontainer process lifetime is managed by the Docker daemon; callers
-// should invoke pool.Close() when done with the connection.
+// The container is released through ClosePoolWithKey or ClosePools when the
+// caller is done with the registered pool.
 func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, error) {
 	// Captured before dbURL is rewritten to a postgres:// URL below.
 	isEmbedded := IsEmbeddedPostgres(dbURL)

@@ -139,10 +139,12 @@ Each close:
 1. Closes the keyed `pgxpool` and releases registered external resources
    (Cloud SQL dialer, TestContainer) in reverse acquisition order.
 2. Stops the matching embedded Postgres instance through `stopWithForceKill`:
-   - SIGTERM sent directly to Postgres PID (via postmaster.pid) for shutdown initiation.
-   - `pg.Stop()` (pg_ctl smart mode) with configurable `stopTimeout` (default 15s); skipped for reused instances (`pg == nil`).
+   - SIGINT (Postgres **fast** shutdown, equivalent to `pg_ctl stop -m fast`) sent directly to the Postgres PID (via `postmaster.pid`). Fast shutdown disconnects lingering backends, so a shared instance still referenced by another key's open pool does not wait out the timeout. SIGTERM/smart shutdown is intentionally not used because it blocks until every client disconnects.
+   - Poll for exit up to `stopTimeout` (default 15s).
    - SIGKILL fallback if shutdown fails or hangs.
    - PID verification and stale `postmaster.pid` cleanup after exit.
+
+   Multiple pool keys may share one embedded data directory/process (for example a service and its bundled dev server using different databases). The first key to stop the shared postmaster shuts it down for every key; later keys observe the removed PID file and no-op. Callers should still close all pool users and, where possible, close sibling pools before the stop sweep.
 3. `stopWithForceKill` is also reused by `Connect()` replacement and error-cleanup paths.
 
 Callers must stop HTTP servers, River/workers, and other pool users before

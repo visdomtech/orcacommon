@@ -40,22 +40,22 @@ func startFakePostgresProcess(t *testing.T) (*exec.Cmd, string) {
 	return cmd, dataPath
 }
 
-// TestSendPostgresSIGTERM_EmptyDataPath verifies that sendPostgresSIGTERM
+// TestSignalPostgresFastShutdown_EmptyDataPath verifies that signalPostgresFastShutdown
 // is a no-op when the data path is empty.
-func TestSendPostgresSIGTERM_EmptyDataPath(t *testing.T) {
+func TestSignalPostgresFastShutdown_EmptyDataPath(t *testing.T) {
 	// Must not panic or log errors.
-	sendPostgresSIGTERM("test-empty", "")
+	signalPostgresFastShutdown("test-empty", "")
 }
 
-// TestSendPostgresSIGTERM_NoPIDFile verifies that sendPostgresSIGTERM
+// TestSignalPostgresFastShutdown_NoPIDFile verifies that signalPostgresFastShutdown
 // is a no-op when the postmaster.pid file does not exist.
-func TestSendPostgresSIGTERM_NoPIDFile(t *testing.T) {
-	sendPostgresSIGTERM("test-no-pid", t.TempDir())
+func TestSignalPostgresFastShutdown_NoPIDFile(t *testing.T) {
+	signalPostgresFastShutdown("test-no-pid", t.TempDir())
 }
 
-// TestSendPostgresSIGTERM_DeadProcess verifies that sendPostgresSIGTERM
+// TestSignalPostgresFastShutdown_DeadProcess verifies that signalPostgresFastShutdown
 // is a no-op when the PID in postmaster.pid refers to a non-existent process.
-func TestSendPostgresSIGTERM_DeadProcess(t *testing.T) {
+func TestSignalPostgresFastShutdown_DeadProcess(t *testing.T) {
 	dataPath := t.TempDir()
 
 	// Write a postmaster.pid with a PID that almost certainly does not exist.
@@ -66,12 +66,12 @@ func TestSendPostgresSIGTERM_DeadProcess(t *testing.T) {
 	}
 
 	// Must not panic or send signals to arbitrary processes.
-	sendPostgresSIGTERM("test-dead-pid", dataPath)
+	signalPostgresFastShutdown("test-dead-pid", dataPath)
 }
 
-// TestSendPostgresSIGTERM_NonPostgresProcess verifies that sendPostgresSIGTERM
-// refuses to send SIGTERM to a process that is not named "postgres".
-func TestSendPostgresSIGTERM_NonPostgresProcess(t *testing.T) {
+// TestSignalPostgresFastShutdown_NonPostgresProcess verifies that signalPostgresFastShutdown
+// refuses to send SIGINT to a process that is not named "postgres".
+func TestSignalPostgresFastShutdown_NonPostgresProcess(t *testing.T) {
 	// Start a plain sleep process (not named postgres).
 	cmd := exec.Command("sleep", "60")
 	if err := cmd.Start(); err != nil {
@@ -86,40 +86,40 @@ func TestSendPostgresSIGTERM_NonPostgresProcess(t *testing.T) {
 		t.Fatalf("write postmaster.pid: %v", err)
 	}
 
-	// sendPostgresSIGTERM should skip this non-postgres process.
-	sendPostgresSIGTERM("test-non-pg", dataPath)
+	// signalPostgresFastShutdown should skip this non-postgres process.
+	signalPostgresFastShutdown("test-non-pg", dataPath)
 
-	// The process should still be alive (SIGTERM was not sent).
+	// The process should still be alive (SIGINT was not sent).
 	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Fatal("process should still be alive after sendPostgresSIGTERM skipped it")
+		t.Fatal("process should still be alive after signalPostgresFastShutdown skipped it")
 	}
 }
 
-// TestSendPostgresSIGTERM_LiveProcess verifies that sendPostgresSIGTERM
-// sends SIGTERM to a process named "postgres" (simulated via symlink).
-func TestSendPostgresSIGTERM_LiveProcess(t *testing.T) {
+// TestSignalPostgresFastShutdown_LiveProcess verifies that signalPostgresFastShutdown
+// sends SIGINT to a process named "postgres" (simulated via symlink).
+func TestSignalPostgresFastShutdown_LiveProcess(t *testing.T) {
 	cmd, dataPath := startFakePostgresProcess(t)
 	defer cmd.Process.Kill() //nolint:errcheck
 
-	// sendPostgresSIGTERM should send SIGTERM to our fake postgres process.
-	sendPostgresSIGTERM("test-live", dataPath)
+	// signalPostgresFastShutdown should send SIGINT to our fake postgres process.
+	signalPostgresFastShutdown("test-live", dataPath)
 
-	// The subprocess should have received SIGTERM and exited.
+	// The subprocess should have received SIGINT and exited.
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
 	select {
 	case <-done:
-		// Subprocess exited as expected after receiving SIGTERM.
+		// Subprocess exited as expected after receiving SIGINT.
 	case <-time.After(5 * time.Second):
-		t.Fatal("subprocess did not exit within 5s after SIGTERM")
+		t.Fatal("subprocess did not exit within 5s after SIGINT")
 		cmd.Process.Kill() //nolint:errcheck
 	}
 }
 
-// TestSendPostgresSIGTERM_InvalidPID verifies that sendPostgresSIGTERM
+// TestSignalPostgresFastShutdown_InvalidPID verifies that signalPostgresFastShutdown
 // handles an unreadable PID in postmaster.pid gracefully.
-func TestSendPostgresSIGTERM_InvalidPID(t *testing.T) {
+func TestSignalPostgresFastShutdown_InvalidPID(t *testing.T) {
 	dataPath := t.TempDir()
 
 	// Write a postmaster.pid with a non-numeric PID.
@@ -129,11 +129,11 @@ func TestSendPostgresSIGTERM_InvalidPID(t *testing.T) {
 	}
 
 	// Must not panic.
-	sendPostgresSIGTERM("test-invalid-pid", dataPath)
+	signalPostgresFastShutdown("test-invalid-pid", dataPath)
 }
 
 // TestStopWithForceKill_ReusedInstance verifies that stopWithForceKill
-// correctly handles reused instances (pg == nil) by sending SIGTERM
+// correctly handles reused instances (pg == nil) by sending SIGINT
 // and verifying the process exits. No pg.Stop() call is made.
 // Uses a symlink-named "postgres" process to satisfy the IsPostgresProcess guard.
 func TestStopWithForceKill_ReusedInstance(t *testing.T) {
@@ -147,7 +147,7 @@ func TestStopWithForceKill_ReusedInstance(t *testing.T) {
 	stopWithForceKill("test-reused", inst)
 	elapsed := time.Since(start)
 
-	// Verify the subprocess was killed by SIGTERM.
+	// Verify the subprocess was killed by SIGINT.
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
@@ -162,9 +162,9 @@ func TestStopWithForceKill_ReusedInstance(t *testing.T) {
 }
 
 // TestStopWithForceKill_ForceKillPath verifies that stopWithForceKill
-// handles a process that is still alive after the SIGTERM phase.
+// handles a process that is still alive after the SIGINT phase.
 // On Linux (where ps -o comm= shows the symlink name "postgres"), this
-// exercises the full SIGTERM → SIGKILL fallback path. On macOS, ps resolves
+// exercises the full SIGINT → SIGKILL fallback path. On macOS, ps resolves
 // symlinks to the target binary name, so IsPostgresProcess returns false
 // and only the PID-file cleanup path is exercised; the SIGKILL path is
 // covered separately by TestKillEmbeddedPG in utils/.
@@ -193,11 +193,11 @@ func TestStopWithForceKill_ForceKillPath(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	select {
 	case <-done:
-		// Process exited (SIGTERM on Linux where IsPostgresProcess passes,
+		// Process exited (SIGINT on Linux where IsPostgresProcess passes,
 		// or process was already dead via PID-file cleanup path).
 	case <-time.After(5 * time.Second):
 		// On macOS, IsPostgresProcess may return false for the symlinked
-		// process, so neither SIGTERM nor SIGKILL is sent. Kill manually
+		// process, so neither SIGINT nor SIGKILL is sent. Kill manually
 		// to clean up and verify the PID file was removed.
 		cmd.Process.Kill() //nolint:errcheck
 		<-done

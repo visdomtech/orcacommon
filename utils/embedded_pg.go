@@ -237,7 +237,7 @@ func KillEmbeddedPG(pid int) error {
 // Postgres process by inspecting its command name. This guards against
 // PID reuse when force-killing embedded Postgres instances.
 // Exported so that the postgres package can apply the same guard before
-// sending SIGTERM via sendPostgresSIGTERM.
+// sending the fast-shutdown signal via signalPostgresFastShutdown.
 func IsPostgresProcess(pid int) bool {
 	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
 	if err != nil {

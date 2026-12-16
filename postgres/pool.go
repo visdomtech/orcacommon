@@ -482,9 +482,14 @@ func signalPostgresFastShutdown(key string, dataPath string) {
 		slog.Warn("no data path defined for postgres", "key", key)
 		return
 	}
-	_, alive, pid, err := utils.CheckPIDFile(dataPath)
+	exists, alive, pid, err := utils.CheckPIDFile(dataPath)
 	if err != nil {
 		slog.Warn("could not read postmaster.pid for shutdown signal", "key", key, "error", err)
+		return
+	}
+	if !exists {
+		// Another key sharing this data directory already stopped the postmaster.
+		slog.Debug("postmaster.pid absent, instance already stopped", "key", key)
 		return
 	}
 	if !alive || pid <= 0 {

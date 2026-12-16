@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,11 +18,11 @@ import (
 )
 
 const (
-	fakePostgresEnv          = "ORCACOMMON_TEST_FAKE_POSTGRES"
-	fakePostgresIgnoreIntEnv = "ORCACOMMON_TEST_FAKE_POSTGRES_IGNORE_SIGINT"
-	fakePostgresMarkerEnv    = "ORCACOMMON_TEST_FAKE_POSTGRES_MARKER"
-	fakePostgresReadyLine    = "FAKE_POSTGRES_READY"
-	fakePostgresSIGINTExit   = 42
+	fakePostgresEnv             = "ORCACOMMON_TEST_FAKE_POSTGRES"
+	fakePostgresIgnoreSIGINTEnv = "ORCACOMMON_TEST_FAKE_POSTGRES_IGNORE_SIGINT"
+	fakePostgresMarkerEnv       = "ORCACOMMON_TEST_FAKE_POSTGRES_MARKER"
+	fakePostgresReadyLine       = "FAKE_POSTGRES_READY"
+	fakePostgresSIGINTExit      = 42
 )
 
 // TestFakePostgresProcess is not a test. It is the entry point of the fake
@@ -31,10 +32,10 @@ const (
 // marker file and exits with fakePostgresSIGINTExit.
 func TestFakePostgresProcess(t *testing.T) {
 	if os.Getenv(fakePostgresEnv) != "1" {
-		t.Skip("helper process only")
+		t.Skip("re-exec'd helper process, not a real test")
 	}
 	signal.Ignore(syscall.SIGTERM)
-	if os.Getenv(fakePostgresIgnoreIntEnv) == "1" {
+	if os.Getenv(fakePostgresIgnoreSIGINTEnv) == "1" {
 		signal.Ignore(syscall.SIGINT)
 	} else {
 		sigint := make(chan os.Signal, 1)
@@ -42,7 +43,10 @@ func TestFakePostgresProcess(t *testing.T) {
 		go func() {
 			<-sigint
 			if marker := os.Getenv(fakePostgresMarkerEnv); marker != "" {
-				_ = os.WriteFile(marker, []byte("sigint"), 0o600)
+				if err := os.WriteFile(marker, []byte("sigint"), 0o600); err != nil {
+					fmt.Fprintln(os.Stderr, "write SIGINT marker:", err)
+					os.Exit(1)
+				}
 			}
 			os.Exit(fakePostgresSIGINTExit)
 		}()
@@ -78,7 +82,7 @@ func startFakePostgresProcess(t *testing.T, ignoreSIGINT bool) (*exec.Cmd, strin
 		fakePostgresMarkerEnv+"="+marker,
 	)
 	if ignoreSIGINT {
-		cmd.Env = append(cmd.Env, fakePostgresIgnoreIntEnv+"=1")
+		cmd.Env = append(cmd.Env, fakePostgresIgnoreSIGINTEnv+"=1")
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -90,12 +94,14 @@ func startFakePostgresProcess(t *testing.T, ignoreSIGINT bool) (*exec.Cmd, strin
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	if err != nil || strings.TrimSpace(line) != fakePostgresReadyLine {
 		cmd.Process.Kill() //nolint:errcheck
+		_ = cmd.Wait()
 		t.Fatalf("fake postgres did not become ready: line=%q err=%v", line, err)
 	}
 	dataPath := t.TempDir()
 	pidContent := strconv.Itoa(cmd.Process.Pid) + "\n" + dataPath + "\n1234567890\n5432\n/tmp\n"
 	if err := os.WriteFile(filepath.Join(dataPath, "postmaster.pid"), []byte(pidContent), 0644); err != nil {
 		cmd.Process.Kill() //nolint:errcheck
+		_ = cmd.Wait()
 		t.Fatalf("write postmaster.pid: %v", err)
 	}
 	return cmd, dataPath, marker
@@ -180,15 +186,20 @@ func TestSignalPostgresFastShutdown_LiveProcess(t *testing.T) {
 	// signalPostgresFastShutdown should send SIGINT to our fake postgres process.
 	signalPostgresFastShutdown("test-live", dataPath)
 
-	// The subprocess should have received SIGINT and exited.
+	// The subprocess should have received SIGINT and exited with the helper code.
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
+	var waitErr error
 	select {
-	case <-done:
+	case waitErr = <-done:
 		// Subprocess exited as expected after receiving SIGINT.
 	case <-time.After(5 * time.Second):
 		t.Fatal("subprocess did not exit within 5s after SIGINT")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != fakePostgresSIGINTExit {
+		t.Fatalf("fake postgres exit error = %v, want exit code %d", waitErr, fakePostgresSIGINTExit)
 	}
 	assertSIGINTRecorded(t, marker)
 }
@@ -218,6 +229,12 @@ func TestStopWithForceKill_ReusedInstance(t *testing.T) {
 
 	// Create a reused instance (pg is nil).
 	inst := embeddedInstance{pid: cmd.Process.Pid, dataPath: dataPath}
+
+	// Bound the fallback wait so a SIGTERM regression fails fast instead of
+	// stalling for the default 15s stopTimeout.
+	origTimeout := stopTimeout
+	stopTimeout = 2 * time.Second
+	defer func() { stopTimeout = origTimeout }()
 
 	start := time.Now()
 	stopWithForceKill("test-reused", inst)

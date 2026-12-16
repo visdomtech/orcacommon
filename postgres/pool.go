@@ -10,12 +10,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -126,16 +124,6 @@ var (
 	// startTimeout is the maximum time allowed for embedded Postgres to
 	// start (including initdb). Exported as a var for test overrides.
 	startTimeout = 30 * time.Second
-
-	// shutdownDone is closed when gracefulShutdown completes, allowing
-	// consuming applications to block in WaitForGracefulShutdown until
-	// all cleanup (pool closing, embedded Postgres stop) has finished.
-	shutdownDone = make(chan struct{})
-
-	// shuttingDown is set to true when gracefulShutdown begins.
-	// Connect() checks this flag to refuse new embedded instance
-	// registrations after shutdown has started.
-	shuttingDown atomic.Bool
 )
 
 type embeddedInstance struct {
@@ -146,41 +134,10 @@ type embeddedInstance struct {
 	logFile      *os.File // server output log file under dataPath (closed on stop; nil for reused instances)
 }
 
-func init() {
-	go gracefulShutdown()
-}
-
-// WaitForGracefulShutdown blocks until the graceful shutdown handler has
-// completed all cleanup (closing connection pools and stopping embedded
-// Postgres instances). If no shutdown signal has been received, it blocks
-// indefinitely.
-//
-// This function only affects locally embedded Postgres instances (started
-// via "postgres:embedded:" URLs). It does NOT stop, restart, or otherwise
-// interfere with remote Postgres servers — for those, it merely closes the
-// client-side connection pool (a normal disconnect) and returns almost
-// instantly.
-//
-// Consuming applications MUST call this at the end of main (or in their
-// signal handler) to prevent the process from exiting before the embedded
-// Postgres shutdown sequence completes. Without this call, main may return
-// while the shutdown goroutine is still running, causing the Go runtime to
-// terminate all goroutines — including the one performing cleanup.
-//
-//	func main() {
-//	    // ... start servers, open pools ...
-//	    <-waitForSignal() // app's own signal handling
-//	    // ... stop HTTP servers ...
-//	    postgres.WaitForGracefulShutdown() // block until pools and embedded PG are cleaned up
-//	}
-func WaitForGracefulShutdown() {
-	<-shutdownDone
-}
-
 // OpenPool returns the process-wide singleton pgxpool connection.
 // The caller supplies the DBConfig (typically from AppConfig.DBConfig).
 // The pool is created on the first call and reused on subsequent calls.
-// A SIGTERM/SIGINT handler is registered to gracefully close the pool on shutdown.
+// Callers release it with ClosePoolWithKey or ClosePools during shutdown.
 func OpenPool(ctx context.Context, dbcfg DBConfig, migrator *Migrator) (*pgxpool.Pool, error) {
 	return OpenPoolWithKey(ctx, dbcfg, migrator, "__shared__")
 }
@@ -295,10 +252,21 @@ func resolvePool(ctx context.Context, dbcfg DBConfig, key string) (*pgxpool.Pool
 // It closes the cached pgxpool, releases acquired resources (Cloud SQL dialers,
 // test containers) in reverse acquisition order, and stops the embedded Postgres
 // instance registered under the same key. The pool is closed before resources
-// are released and before the embedded instance is stopped, matching graceful
-// shutdown ordering. An empty key returns an error. An unknown key is a silent
+// are released and before the embedded instance is stopped, matching
+// ClosePools ordering. An empty key returns an error. An unknown key is a silent
 // no-op and returns nil. After a successful close, OpenPoolWithKey with the
 // same key creates a fresh pool.
+//
+// Cleanup is best-effort: every release and stop step runs even if an earlier
+// one fails, and those failures are logged rather than returned, so the
+// returned error only reports an invalid (empty) key. ctx is forwarded to the
+// acquired-resource release callbacks; pgxpool.Close and the embedded stop
+// wait (bounded by stopTimeout) are not ctx-bounded.
+//
+// Callers serialize Open/Close transitions per key and stop pool users before
+// closing: a close must not race the first creation for the same key. A pool
+// opened only after the close removed its entry is a separate generation and is
+// not stopped by this call.
 //
 // Closing the "__shared__" pool (OpenPool) is allowed but drops the
 // process-wide singleton; no ClosePool() wrapper is provided.
@@ -345,76 +313,47 @@ func ClosePoolWithKey(ctx context.Context, key string) error {
 	return nil
 }
 
-// gracefulShutdown blocks until SIGTERM or SIGINT is received, then closes
-// all connection pools and stops any embedded Postgres instances. It is
-// intended to be launched as a goroutine from init() and should not be
-// called directly.
+// ClosePools closes every pool and embedded Postgres instance currently
+// registered. It is idempotent and attempts every registered key. Per-key
+// cleanup failures are logged by ClosePoolWithKey rather than aborting the
+// sweep; the returned error joins usage errors reported by individual closes
+// (for example an empty key), not the logged release/stop failures.
 //
-// Embedded Postgres instances are stopped with a timeout: if the process
-// does not exit within the deadline, it is force-killed via SIGKILL.
-func gracefulShutdown() {
-	defer close(shutdownDone)
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
-	sig := <-ch
-	shutdownStart := time.Now()
-	shuttingDown.Store(true)
-	slog.Info("received shutdown signal, closing database pools", "signal", sig)
+// Applications should call this after HTTP servers, background workers, and
+// other pool users have stopped. The postgres package does not install signal
+// handlers and does not coordinate concurrent pool creation. Creation that
+// starts after ClosePools snapshots the registry, or is still in flight while
+// the sweep runs, is not coordinated by a package-wide shutdown flag; quiesce
+// creators and serialize Open/Close transitions per key so application
+// shutdown ordering is the synchronization boundary.
+func ClosePools(ctx context.Context) error {
+	keys := make(map[string]struct{})
 
-	// Close all pools and their resources first.
-	poolRegistry.mu.Lock()
-	entries := make(map[string]*registryEntry, len(poolRegistry.entries))
-	for k, v := range poolRegistry.entries {
-		entries[k] = v
+	poolRegistry.mu.RLock()
+	for key := range poolRegistry.entries {
+		keys[key] = struct{}{}
 	}
-	clear(poolRegistry.entries)
-	poolRegistry.mu.Unlock()
+	poolRegistry.mu.RUnlock()
 
-	for _, entry := range entries {
-		// Wait for in-flight creation to finish.
-		if entry.done != nil {
-			<-entry.done
+	embeddedPGLock.Lock()
+	for key := range embeddedInstances {
+		keys[key] = struct{}{}
+	}
+	embeddedPGLock.Unlock()
+
+	var errs []error
+	for key := range keys {
+		if err := ClosePoolWithKey(ctx, key); err != nil {
+			errs = append(errs, fmt.Errorf("close database pool %q: %w", key, err))
 		}
-		entry.mu.Lock()
-		pool := entry.pool
-		entry.pool = nil
-		entry.mu.Unlock()
-		if pool != nil {
-			pool.Close()
-		}
-		entry.releaseAll(context.Background())
 	}
-
-	// Stop embedded Postgres instances after pools are closed.
-	instances := snapshotAndClearEmbeddedInstances()
-
-	slog.Info("stopping embedded Postgres instances", "count", len(instances))
-	var wg sync.WaitGroup
-	for k, inst := range instances {
-		wg.Add(1)
-		go func(key string, i embeddedInstance) {
-			defer wg.Done()
-			stopWithForceKill(key, i)
-		}(k, inst)
-	}
-	wg.Wait()
-	slog.Info("all embedded Postgres instances stopped", "count", len(instances), "elapsed", time.Since(shutdownStart).String())
-
-	// Re-check for stragglers: a concurrent Connect() may have added
-	// an instance between our initial snapshot and wg.Wait() returning.
-	stragglers := snapshotAndClearEmbeddedInstances()
-	for k, inst := range stragglers {
-		slog.Warn("stopping straggler embedded Postgres added during shutdown", "key", k)
-		stopWithForceKill(k, inst)
-	}
-
-	slog.Info("graceful shutdown complete", "duration", time.Since(shutdownStart).String())
+	return errors.Join(errs...)
 }
 
 // stopWithForceKill stops an embedded Postgres instance with a timeout and
-// SIGKILL force-kill fallback. It is used by gracefulShutdown, Connect()
+// SIGKILL force-kill fallback. It is used by ClosePoolWithKey, Connect()
 // replacement, and Connect() error-cleanup to ensure Postgres never blocks
-// shutdown indefinitely.
+// cleanup indefinitely.
 //
 // SIGTERM is sent via sendPostgresSIGTERM (which verifies the process is
 // Postgres before signaling). The process is then given stopTimeout to exit;
@@ -513,20 +452,6 @@ forceKill:
 		}
 	}
 	slog.Info("stopWithForceKill complete", "key", key, "elapsed", time.Since(start).String())
-}
-
-// snapshotAndClearEmbeddedInstances atomically copies the embedded instance
-// map and clears the original. Used during graceful shutdown to allow
-// stopping instances outside the lock.
-func snapshotAndClearEmbeddedInstances() map[string]embeddedInstance {
-	embeddedPGLock.Lock()
-	snapshot := make(map[string]embeddedInstance, len(embeddedInstances))
-	for k, v := range embeddedInstances {
-		snapshot[k] = v
-	}
-	clear(embeddedInstances)
-	embeddedPGLock.Unlock()
-	return snapshot
 }
 
 // removeStalePIDFile removes a postmaster.pid file after the process is
@@ -776,8 +701,9 @@ func processExecutable(pid int) string {
 // Connect returns a pgxpool.Pool for the given database URL.
 //
 // The key parameter identifies this connection for tracking embedded Postgres
-// instances used during graceful shutdown. When called via OpenPoolWithKey the
-// key is the pool key; direct callers should supply a unique non-empty string.
+// instances released by ClosePoolWithKey or ClosePools. When called via
+// OpenPoolWithKey the key is the pool key; direct callers must also supply a
+// unique non-empty string. An empty key returns an error.
 //
 // If dbURL starts with "postgres:embedded:", it spins up an embedded Postgres instance automatically.
 // Query parameters after the prefix are parsed as options (e.g. "?datapath=/tmp/pgdata" sets the
@@ -785,8 +711,8 @@ func processExecutable(pid int) string {
 // If no datapath is specified, a temporary directory is created and cleaned up on failure.
 //
 // Reused embedded Postgres instances (detected via an existing postmaster.pid at
-// the data path) are registered for graceful shutdown and will be stopped
-// (SIGTERM → SIGKILL) when the application exits via WaitForGracefulShutdown.
+// the data path) are registered with their pool key and stopped through
+// ClosePoolWithKey or ClosePools (SIGTERM → SIGKILL).
 //
 // An embedded instance is validated before the pool is returned: a missing or
 // incomplete binaries installation is repaired before start, and plpgsql is
@@ -794,9 +720,13 @@ func processExecutable(pid int) string {
 // with the instance stopped, instead of on the first statement that needs it.
 //
 // If dbURL starts with "postgres:tc:", it spins up a Testcontainer automatically.
-// The testcontainer process lifetime is managed by the Docker daemon; callers
-// should invoke pool.Close() when done with the connection.
+// The container is released through ClosePoolWithKey or ClosePools when the
+// caller is done with the registered pool.
 func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, error) {
+	if key == "" {
+		return nil, errors.New("non-empty key is required")
+	}
+
 	// Captured before dbURL is rewritten to a postgres:// URL below.
 	isEmbedded := IsEmbeddedPostgres(dbURL)
 
@@ -808,9 +738,6 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 	var embeddedLogFile *os.File // server-output log file; closed via stopWithForceKill or fallback cleanup
 
 	if isEmbedded {
-		if shuttingDown.Load() {
-			return nil, fmt.Errorf("embedded Postgres unavailable: shutdown in progress")
-		}
 		slog.Info("'postgres:embedded:' detected — provisioning an embedded Postgres")
 
 		// Parse optional query parameters appended after the prefix.
@@ -860,10 +787,6 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			noticeLegacyBinaries(key, reusedPID, effectiveDataPath)
 
 			embeddedPGLock.Lock()
-			if shuttingDown.Load() {
-				embeddedPGLock.Unlock()
-				return nil, fmt.Errorf("embedded Postgres unavailable: shutdown in progress")
-			}
 			var old *embeddedInstance
 			if prev, ok := embeddedInstances[key]; ok {
 				slog.Warn("replacing existing embedded Postgres entry", "key", key)
@@ -1001,12 +924,6 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			embeddedPID = pid
 
 			embeddedPGLock.Lock()
-			if shuttingDown.Load() {
-				embeddedPGLock.Unlock()
-				_ = logFile.Close()
-				stopWithForceKill(key, embeddedInstance{pid: pid, dataPath: effectiveDataPath, ownsDataPath: ownsData, runtimePath: runtimeDir})
-				return nil, fmt.Errorf("embedded Postgres unavailable: shutdown in progress")
-			}
 			var old *embeddedInstance
 			if prev, ok := embeddedInstances[key]; ok {
 				slog.Warn("replacing existing embedded Postgres entry", "key", key)

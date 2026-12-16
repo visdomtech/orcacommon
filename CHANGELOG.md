@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+### ⚠ BREAKING CHANGES
+
+* **postgres:** remove implicit SIGINT/SIGTERM handling and `WaitForGracefulShutdown`; applications now own shutdown ordering and call `ClosePools(ctx)` or `ClosePoolWithKey(ctx, key)` explicitly.
+
 ### Features
 
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
+* **postgres:** add `ClosePools(ctx)` for idempotent process-wide pool and embedded-instance cleanup
 
 ## [0.18.2](https://github.com/visdomtech/orcacommon/compare/v0.18.1...v0.18.2) (2026-12-15)
 

@@ -31,15 +31,16 @@ func TestMain(m *testing.M) {
 	}
 	sharedPool = pool
 
-	// A shell interrupt must not leave the container behind: Ryuk is disabled.
-	// postgres.init already handles SIGINT/SIGTERM by closing the shared pool
-	// and releasing its TestContainer; wait for that shutdown to finish before
-	// exiting so the process cannot cut cleanup short.
+	// A shell interrupt must not leave the container behind because Ryuk is
+	// disabled. ClosePools releases the shared pool and its TestContainer
+	// before the test process exits.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sigCh
-		pg.WaitForGracefulShutdown()
+		if err := pg.ClosePools(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "postgres e2e: close pools after signal: %v\n", err)
+		}
 		os.Exit(1)
 	}()
 

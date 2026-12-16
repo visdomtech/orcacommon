@@ -48,6 +48,7 @@ func CheckPIDFile(dataPath string) (exists bool, alive bool, pid int, err error)
 	file, err := os.Open(pidPath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			slog.Warn("pid does not exist", "dataPath", dataPath)
 			return false, false, 0, nil
 		}
 		return true, false, 0, err

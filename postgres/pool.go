@@ -354,10 +354,10 @@ func ClosePoolWithKey(ctx context.Context, key string) error {
 // does not exit within the deadline, it is force-killed via SIGKILL.
 func gracefulShutdown() {
 	defer close(shutdownDone)
-	shutdownStart := time.Now()
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
 	sig := <-ch
+	shutdownStart := time.Now()
 	shuttingDown.Store(true)
 	slog.Info("received shutdown signal, closing database pools", "signal", sig)
 
@@ -384,7 +384,6 @@ func gracefulShutdown() {
 		}
 		entry.releaseAll(context.Background())
 	}
-	slog.Info("closed all database connection pools", "elapsed", time.Since(shutdownStart))
 
 	// Stop embedded Postgres instances after pools are closed.
 	instances := snapshotAndClearEmbeddedInstances()
@@ -399,6 +398,7 @@ func gracefulShutdown() {
 		}(k, inst)
 	}
 	wg.Wait()
+	slog.Info("all embedded Postgres instances stopped", "count", len(instances), "elapsed", time.Since(shutdownStart).String())
 
 	// Re-check for stragglers: a concurrent Connect() may have added
 	// an instance between our initial snapshot and wg.Wait() returning.
@@ -408,7 +408,7 @@ func gracefulShutdown() {
 		stopWithForceKill(k, inst)
 	}
 
-	slog.Info("graceful shutdown complete", "duration", time.Since(shutdownStart))
+	slog.Info("graceful shutdown complete", "duration", time.Since(shutdownStart).String())
 }
 
 // stopWithForceKill stops an embedded Postgres instance with a timeout and
@@ -422,6 +422,7 @@ func gracefulShutdown() {
 // (runtime path, auto-created data path) are removed.
 func stopWithForceKill(key string, inst embeddedInstance) {
 	start := time.Now()
+	slog.Info("stopping embedded Postgres", "key", key)
 	sendPostgresSIGTERM(key, inst.dataPath)
 
 	// Wait for the process to exit with a deadline.
@@ -437,7 +438,7 @@ func stopWithForceKill(key string, inst embeddedInstance) {
 			goto forceKill
 		case <-ticker.C:
 			if inst.pid > 0 && !utils.IsProcessAlive(inst.pid) {
-				slog.Info("embedded Postgres stopped", "key", key, "elapsed", time.Since(start))
+				slog.Info("embedded Postgres stopped", "key", key, "elapsed", time.Since(start).String())
 				processConfirmedDead = true
 			}
 			// Attempt non-blocking waitpid to reap zombie processes.
@@ -446,7 +447,7 @@ func stopWithForceKill(key string, inst embeddedInstance) {
 			// reaps the zombie if we are the parent process (no-op on Windows).
 			if !processConfirmedDead && inst.pid > 0 {
 				if utils.ReapIfExited(inst.pid) {
-					slog.Info("embedded Postgres stopped (reaped zombie)", "key", key, "elapsed", time.Since(start))
+					slog.Info("embedded Postgres stopped (reaped zombie)", "key", key, "elapsed", time.Since(start).String())
 					processConfirmedDead = true
 				}
 			}
@@ -511,7 +512,7 @@ forceKill:
 			slog.Warn("could not remove auto-created data directory", "key", key, "path", inst.dataPath, "error", err)
 		}
 	}
-	slog.Debug("stopWithForceKill complete", "key", key, "elapsed", time.Since(start))
+	slog.Info("stopWithForceKill complete", "key", key, "elapsed", time.Since(start).String())
 }
 
 // snapshotAndClearEmbeddedInstances atomically copies the embedded instance
@@ -546,6 +547,7 @@ func removeStalePIDFile(key string, pidFile string) {
 // On Windows (or when the data path is empty), this is a no-op.
 func sendPostgresSIGTERM(key string, dataPath string) {
 	if dataPath == "" {
+		slog.Warn("no data path defined for postgres", "key", key)
 		return
 	}
 	_, alive, pid, err := utils.CheckPIDFile(dataPath)
@@ -554,7 +556,7 @@ func sendPostgresSIGTERM(key string, dataPath string) {
 		return
 	}
 	if !alive || pid <= 0 {
-		slog.Debug("postmaster.pid references dead process, skipping SIGTERM", "key", key, "pid", pid)
+		slog.Warn("postmaster.pid references dead process, skipping SIGTERM", "key", key, "pid", pid)
 		return
 	}
 	// Verify the process is actually Postgres before sending SIGTERM,

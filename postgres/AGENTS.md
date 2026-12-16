@@ -61,7 +61,7 @@ Process-wide singleton pool (or keyed pools for multi-database setups). Double-c
 Runtime teardown for one keyed pool, or all currently registered keys, created by `OpenPoolWithKey` — no process exit required.
 - **Empty key** → error `non-empty key is required` (mirrors `OpenPoolWithKey`).
 - **Unknown key** → silent no-op, returns `nil` (idempotent, safe in `defer`).
-- **Known key** → the cached `pgxpool` is removed from `keyedPools` and closed, then the embedded Postgres entry registered under the same key by `Connect` is removed from `embeddedInstances` and stopped through the shared `stopWithForceKill` path (SIGTERM → `pg.Stop()` → SIGKILL fallback → stale `postmaster.pid` cleanup).
+- **Known key** → the cached `pgxpool` is removed from `keyedPools` and closed, then the embedded Postgres entry registered under the same key by `Connect` is removed from `embeddedInstances` and stopped through the shared `stopWithForceKill` path (SIGINT fast shutdown → poll up to `stopTimeout` → SIGKILL fallback → stale `postmaster.pid` cleanup).
 - **Ordering** → the pool is closed *before* the embedded instance is stopped, matching `ClosePools` ordering. Both map deletions happen under `keyedPoolLock` / `embeddedPGLock` (never nested), and the slow work runs outside the locks — so a concurrent `OpenPoolWithKey` may register a fresh pool/instance under the same key while the old one is still being stopped; the old snapshot is stopped exactly once.
 - Re-opening the same key afterwards builds a fresh pool. Closing the `"__shared__"` pool (`OpenPool`) is allowed but drops the process-wide singleton; there is no `ClosePool()` wrapper. A TestContainer (`postgres:tc:`) acquired through `OpenPoolWithKey` is terminated by the resource-release phase in reverse acquisition order; a direct `Connect` caller owns termination because no pool registry entry tracks it.
 
@@ -144,7 +144,7 @@ Each close:
    - SIGKILL fallback if shutdown fails or hangs.
    - PID verification and stale `postmaster.pid` cleanup after exit.
 
-   Multiple pool keys may share one embedded data directory/process (for example a service and its bundled dev server using different databases). The first key to stop the shared postmaster shuts it down for every key; later keys observe the removed PID file and no-op. Callers should still close all pool users and, where possible, close sibling pools before the stop sweep.
+   Multiple pool keys may share one embedded data directory/process (for example a service and its bundled dev server using different databases). `ClosePools` visits keys in an unspecified order, and `ClosePoolWithKey` stops the instance immediately after closing its own pool. The first key to stop the shared postmaster shuts it down for every key: fast shutdown disconnects sibling pools and aborts their active transactions. Later keys observe the removed PID file and no-op. Callers must stop and drain every pool user before calling either close function.
 3. `stopWithForceKill` is also reused by `Connect()` replacement and error-cleanup paths.
 
 Callers must stop HTTP servers, River/workers, and other pool users before

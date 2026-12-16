@@ -719,7 +719,7 @@ func processExecutable(pid int) string {
 //
 // Reused embedded Postgres instances (detected via an existing postmaster.pid at
 // the data path) are registered with their pool key and stopped through
-// ClosePoolWithKey or ClosePools (SIGTERM → SIGKILL).
+// ClosePoolWithKey or ClosePools (SIGINT fast shutdown → SIGKILL fallback).
 //
 // An embedded instance is validated before the pool is returned: a missing or
 // incomplete binaries installation is repaired before start, and plpgsql is

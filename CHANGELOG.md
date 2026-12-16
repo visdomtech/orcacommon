@@ -11,6 +11,14 @@
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 * **postgres:** add `ClosePools(ctx)` for idempotent process-wide pool and embedded-instance cleanup
 
+## [0.18.3](https://github.com/visdomtech/orcacommon/compare/v0.18.2...v0.18.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **postgres:** add explicit pool shutdown ([#55](https://github.com/visdomtech/orcacommon/issues/55)) ([9bf73c2](https://github.com/visdomtech/orcacommon/commit/9bf73c2ccf30bbcf10ca85736544eaca94df2382))
+* proper time since duration calculation and add detail postgres termination log ([eb99940](https://github.com/visdomtech/orcacommon/commit/eb999403dcc77de365be984996370422d5c579bf))
+
 ## [0.18.2](https://github.com/visdomtech/orcacommon/compare/v0.18.1...v0.18.2) (2026-12-15)
 
 

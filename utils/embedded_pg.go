@@ -48,7 +48,9 @@ func CheckPIDFile(dataPath string) (exists bool, alive bool, pid int, err error)
 	file, err := os.Open(pidPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			slog.Warn("pid does not exist", "dataPath", dataPath)
+			// Absent after shutdown (or before first start): callers treat this
+			// as "not running", so it is expected and logged at Debug.
+			slog.Debug("postmaster.pid does not exist", "dataPath", dataPath)
 			return false, false, 0, nil
 		}
 		return true, false, 0, err
@@ -179,10 +181,10 @@ func ReuseEmbeddedPG(dataPath string) (running bool, port int) {
 var ErrNotPostgresProcess = errors.New("pid is not a postgres process")
 
 // KillEmbeddedPG sends SIGKILL to the process identified by pid and waits for
-// it to terminate. This is a last-resort fallback used when pg_ctl stop fails
-// or times out during graceful shutdown. Before sending the signal, it
-// verifies the target process is a Postgres process to avoid killing an
-// unrelated process that may have reused the PID.
+// it to terminate. This is the force-kill backstop used after the fast-shutdown
+// signal (SIGINT) times out. Before sending the signal, it verifies the target
+// process is a Postgres process to avoid killing an unrelated process that may
+// have reused the PID.
 //
 // Returns ErrNotPostgresProcess when the target PID is dead or does not appear
 // to be a Postgres process (callers should treat this as "nothing to kill").
@@ -237,7 +239,7 @@ func KillEmbeddedPG(pid int) error {
 // Postgres process by inspecting its command name. This guards against
 // PID reuse when force-killing embedded Postgres instances.
 // Exported so that the postgres package can apply the same guard before
-// sending SIGTERM via sendPostgresSIGTERM.
+// sending the fast-shutdown signal via signalPostgresFastShutdown.
 func IsPostgresProcess(pid int) bool {
 	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
 	if err != nil {

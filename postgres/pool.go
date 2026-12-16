@@ -355,14 +355,14 @@ func ClosePools(ctx context.Context) error {
 // replacement, and Connect() error-cleanup to ensure Postgres never blocks
 // cleanup indefinitely.
 //
-// SIGTERM is sent via sendPostgresSIGTERM (which verifies the process is
-// Postgres before signaling). The process is then given stopTimeout to exit;
-// if it survives, SIGKILL is sent. After a confirmed stop, owned directories
-// (runtime path, auto-created data path) are removed.
+// Fast shutdown (SIGINT) is sent via signalPostgresFastShutdown (which
+// verifies the process is Postgres before signaling). The process is then
+// given stopTimeout to exit; if it survives, SIGKILL is sent. After a confirmed
+// stop, owned directories (runtime path, auto-created data path) are removed.
 func stopWithForceKill(key string, inst embeddedInstance) {
 	start := time.Now()
 	slog.Info("stopping embedded Postgres", "key", key)
-	sendPostgresSIGTERM(key, inst.dataPath)
+	signalPostgresFastShutdown(key, inst.dataPath)
 
 	// Wait for the process to exit with a deadline.
 	deadline := time.After(stopTimeout)
@@ -462,44 +462,56 @@ func removeStalePIDFile(key string, pidFile string) {
 	}
 }
 
-// sendPostgresSIGTERM reads the PID from the postmaster.pid file and sends
-// SIGTERM directly to the Postgres process. This initiates a graceful
-// Postgres shutdown (equivalent to pg_ctl stop -m smart) without going
-// through the pg_ctl subprocess, which can hang. When called before the
-// wait loop, it ensures Postgres is already shutting down, making the
-// wait return quickly.
+// signalPostgresFastShutdown reads the PID from the postmaster.pid file and
+// sends SIGINT directly to the Postgres process. SIGINT is Postgres' fast
+// shutdown signal (equivalent to pg_ctl stop -m fast): the server rejects new
+// connections, aborts in-progress transactions, and disconnects existing
+// backends before a clean checkpoint.
+//
+// SIGTERM would instead request a smart shutdown, which waits for every client
+// to disconnect. That hangs for the full stopTimeout when several pool keys
+// share one embedded instance and their pools are closed (and stopped)
+// sequentially, or when a dev server still holds connections; the timeout then
+// escalates to SIGKILL and forces crash recovery on the next start. Fast
+// shutdown avoids both without going through the pg_ctl subprocess, which can
+// hang. It is called before the wait loop so shutdown is already in progress.
 //
 // On Windows (or when the data path is empty), this is a no-op.
-func sendPostgresSIGTERM(key string, dataPath string) {
+func signalPostgresFastShutdown(key string, dataPath string) {
 	if dataPath == "" {
 		slog.Warn("no data path defined for postgres", "key", key)
 		return
 	}
-	_, alive, pid, err := utils.CheckPIDFile(dataPath)
+	exists, alive, pid, err := utils.CheckPIDFile(dataPath)
 	if err != nil {
-		slog.Warn("could not read postmaster.pid for SIGTERM", "key", key, "error", err)
+		slog.Warn("could not read postmaster.pid for shutdown signal", "key", key, "error", err)
+		return
+	}
+	if !exists {
+		// Another key sharing this data directory already stopped the postmaster.
+		slog.Debug("postmaster.pid absent, instance already stopped", "key", key)
 		return
 	}
 	if !alive || pid <= 0 {
-		slog.Warn("postmaster.pid references dead process, skipping SIGTERM", "key", key, "pid", pid)
+		slog.Warn("postmaster.pid references dead process, skipping shutdown signal", "key", key, "pid", pid)
 		return
 	}
-	// Verify the process is actually Postgres before sending SIGTERM,
+	// Verify the process is actually Postgres before signaling it,
 	// guarding against PID reuse after the original process has exited.
 	if !utils.IsPostgresProcess(pid) {
-		slog.Warn("PID is not a Postgres process, skipping SIGTERM", "key", key, "pid", pid)
+		slog.Warn("PID is not a Postgres process, skipping shutdown signal", "key", key, "pid", pid)
 		return
 	}
 	process, err := os.FindProcess(pid)
 	if err != nil {
-		slog.Warn("could not find Postgres process for SIGTERM", "key", key, "pid", pid, "error", err)
+		slog.Warn("could not find Postgres process for shutdown signal", "key", key, "pid", pid, "error", err)
 		return
 	}
-	if err := process.Signal(syscall.SIGTERM); err != nil {
-		slog.Warn("could not send SIGTERM to Postgres", "key", key, "pid", pid, "error", err)
+	if err := process.Signal(syscall.SIGINT); err != nil {
+		slog.Warn("could not send fast-shutdown signal to Postgres", "key", key, "pid", pid, "error", err)
 		return
 	}
-	slog.Info("sent SIGTERM to embedded Postgres", "key", key, "pid", pid)
+	slog.Info("sent fast shutdown (SIGINT) to embedded Postgres", "key", key, "pid", pid)
 }
 
 func openCloudSQL(ctx context.Context, dbcfg DBConfig, entry *registryEntry) (*pgxpool.Pool, error) {
@@ -712,7 +724,7 @@ func processExecutable(pid int) string {
 //
 // Reused embedded Postgres instances (detected via an existing postmaster.pid at
 // the data path) are registered with their pool key and stopped through
-// ClosePoolWithKey or ClosePools (SIGTERM → SIGKILL).
+// ClosePoolWithKey or ClosePools (SIGINT fast shutdown → SIGKILL fallback).
 //
 // An embedded instance is validated before the pool is returned: a missing or
 // incomplete binaries installation is repaired before start, and plpgsql is

@@ -61,7 +61,7 @@ Process-wide singleton pool (or keyed pools for multi-database setups). Double-c
 Runtime teardown for one keyed pool, or all currently registered keys, created by `OpenPoolWithKey` — no process exit required.
 - **Empty key** → error `non-empty key is required` (mirrors `OpenPoolWithKey`).
 - **Unknown key** → silent no-op, returns `nil` (idempotent, safe in `defer`).
-- **Known key** → the cached `pgxpool` is removed from `keyedPools` and closed, then the embedded Postgres entry registered under the same key by `Connect` is removed from `embeddedInstances` and stopped through the shared `stopWithForceKill` path (SIGTERM → `pg.Stop()` → SIGKILL fallback → stale `postmaster.pid` cleanup).
+- **Known key** → the cached `pgxpool` is removed from `keyedPools` and closed, then the embedded Postgres entry registered under the same key by `Connect` is removed from `embeddedInstances` and stopped through the shared `stopWithForceKill` path (SIGINT fast shutdown → poll up to `stopTimeout` → SIGKILL fallback → stale `postmaster.pid` cleanup).
 - **Ordering** → the pool is closed *before* the embedded instance is stopped, matching `ClosePools` ordering. Both map deletions happen under `keyedPoolLock` / `embeddedPGLock` (never nested), and the slow work runs outside the locks — so a concurrent `OpenPoolWithKey` may register a fresh pool/instance under the same key while the old one is still being stopped; the old snapshot is stopped exactly once.
 - Re-opening the same key afterwards builds a fresh pool. Closing the `"__shared__"` pool (`OpenPool`) is allowed but drops the process-wide singleton; there is no `ClosePool()` wrapper. A TestContainer (`postgres:tc:`) acquired through `OpenPoolWithKey` is terminated by the resource-release phase in reverse acquisition order; a direct `Connect` caller owns termination because no pool registry entry tracks it.
 
@@ -139,10 +139,12 @@ Each close:
 1. Closes the keyed `pgxpool` and releases registered external resources
    (Cloud SQL dialer, TestContainer) in reverse acquisition order.
 2. Stops the matching embedded Postgres instance through `stopWithForceKill`:
-   - SIGTERM sent directly to Postgres PID (via postmaster.pid) for shutdown initiation.
-   - `pg.Stop()` (pg_ctl smart mode) with configurable `stopTimeout` (default 15s); skipped for reused instances (`pg == nil`).
+   - SIGINT (Postgres **fast** shutdown, equivalent to `pg_ctl stop -m fast`) sent directly to the Postgres PID (via `postmaster.pid`). Fast shutdown disconnects lingering backends, so a shared instance still referenced by another key's open pool does not wait out the timeout. SIGTERM/smart shutdown is intentionally not used because it blocks until every client disconnects.
+   - Poll for exit up to `stopTimeout` (default 15s).
    - SIGKILL fallback if shutdown fails or hangs.
    - PID verification and stale `postmaster.pid` cleanup after exit.
+
+   Multiple pool keys may share one embedded data directory/process (for example a service and its bundled dev server using different databases). `ClosePools` visits keys in an unspecified order, and `ClosePoolWithKey` stops the instance immediately after closing its own pool. The first key to stop the shared postmaster shuts it down for every key: fast shutdown disconnects sibling pools and aborts their active transactions. Later keys observe the removed PID file and no-op. Callers must stop and drain every pool user before calling either close function.
 3. `stopWithForceKill` is also reused by `Connect()` replacement and error-cleanup paths.
 
 Callers must stop HTTP servers, River/workers, and other pool users before

@@ -20,7 +20,7 @@ orcacommon/
 └── utils/              Struct↔map conversion, network helpers, embedded PG probes, slog handler
 ```
 
-Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres.init()` is the only process-level side effect. It registers a SIGTERM/SIGINT handler for graceful pool and embedded-PG shutdown.
+Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres` has no package-level shutdown side effect: applications own signal handling and drain ordering, then close pools explicitly with `postgres.ClosePools` or `postgres.ClosePoolWithKey`.
 
 > **Internal dependencies:** `postgres/` imports `utils/` for embedded-PG probes and `GetFreePort`. `litespaserver/` imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. All other packages are independent.
 
@@ -83,9 +83,10 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * This library does not read environment variables or define config struct tags.
 * All config structs implement `slog.LogValuer` to redact secrets — currently `DBConfig` (password), `MailgunConfig` (password), and `ephemeralauth.Config` (signing key, Turnstile secret). Redact by replacing the value with `"[REDACTED]"`.
 
-### 4. Graceful Shutdown
-* `postgres.init()` registers a process-wide SIGTERM/SIGINT handler that closes all connection pools and stops embedded Postgres instances.
-* Do not register additional signal handlers that conflict with this.
+### 4. Database Shutdown
+* The `postgres` package installs no signal handler and exposes no blocking wait. Applications own SIGINT/SIGTERM handling and must stop HTTP servers, background workers, and other pool users first.
+* Tear pools, acquired resources, and embedded Postgres instances down explicitly with `postgres.ClosePools(ctx)` (all keys) or `postgres.ClosePoolWithKey(ctx, key)` (one key). Both are idempotent; per-key cleanup is best-effort and its failures are logged.
+* Serialize pool creation and shutdown per key. Do not close a key while its first `OpenPoolWithKey`/`Connect` is still in flight; application shutdown ordering is the synchronization boundary.
 
 ### 5. Logging Conventions
 * Use `slog` with structured key-value pairs (never `fmt.Print` / `log.Print`).

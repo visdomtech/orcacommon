@@ -62,7 +62,7 @@ Runtime teardown for one keyed pool created by `OpenPoolWithKey` — no process 
 - **Empty key** → error `non-empty key is required` (mirrors `OpenPoolWithKey`).
 - **Unknown key** → silent no-op, returns `nil` (idempotent, safe in `defer`).
 - **Known key** → the cached `pgxpool` is removed from `keyedPools` and closed, then the embedded Postgres entry registered under the same key by `Connect` is removed from `embeddedInstances` and stopped through the shared `stopWithForceKill` path (SIGTERM → `pg.Stop()` → SIGKILL fallback → stale `postmaster.pid` cleanup).
-- **Ordering** → the pool is closed *before* the embedded instance is stopped, matching graceful-shutdown ordering. Both map deletions happen under `keyedPoolLock` / `embeddedPGLock` (never nested), and the slow work runs outside the locks — so a concurrent `OpenPoolWithKey` may register a fresh pool/instance under the same key while the old one is still being stopped; the old snapshot is stopped exactly once.
+- **Ordering** → the pool is closed *before* the embedded instance is stopped, matching `ClosePools` ordering. Both map deletions happen under `keyedPoolLock` / `embeddedPGLock` (never nested), and the slow work runs outside the locks — so a concurrent `OpenPoolWithKey` may register a fresh pool/instance under the same key while the old one is still being stopped; the old snapshot is stopped exactly once.
 - Re-opening the same key afterwards builds a fresh pool. Closing the `"__shared__"` pool (`OpenPool`) is allowed but drops the process-wide singleton; there is no `ClosePool()` wrapper. TestContainer (`postgres:tc:`) containers are **not** terminated.
 
 ### `Connect` (`pool.go`)
@@ -120,27 +120,26 @@ ordering, verification, and recovery.
 - **SQL constraint:** transaction-unsafe statements such as `CREATE INDEX CONCURRENTLY` are not supported in repeatable files.
 - **Removal and rename:** removing a repeatable does not remove database objects or its tracking row. A rename creates a new identity and runs as a new file.
 
-### Graceful Shutdown (`pool.go`)
-`init()` launches `gracefulShutdown()` goroutine. Consuming apps MUST call
-`WaitForGracefulShutdown()` at the end of `main()` to block until cleanup completes.
-On SIGTERM/SIGINT:
-1. Close all keyed pools (drain connections).
-2. Snapshot the embedded PG map under lock, then stop instances in parallel (WaitGroup) outside the lock.
-3. Each instance goes through `stopWithForceKill` (three-tier strategy):
-   - SIGTERM sent directly to Postgres PID (via postmaster.pid) for instant shutdown initiation.
-   - `pg.Stop()` (pg_ctl smart mode) with a configurable `stopTimeout` (default 15s); returns quickly since PG is already stopping. Skipped for reused instances (pg == nil).
-   - If stop fails or hangs, the timeout triggers.
-   - After stop, the postmaster.pid PID is verified via `CheckPIDFile`.
-   - If the process is still alive, `utils.KillEmbeddedPG(pid)` sends SIGKILL.
-   - After confirmed kill, the stale `postmaster.pid` is removed.
-   - `stopWithForceKill` is reused by Connect() for instance replacement and error-cleanup paths, and by `ClosePoolWithKey` for per-key teardown.
-4. Closes `shutdownDone` channel to unblock `WaitForGracefulShutdown()`.
-5. Logs shutdown duration on completion.
+### Explicit Shutdown (`pool.go`)
+The package does not install signal handlers or expose a blocking wait.
+Consuming applications own process signals and shutdown ordering, then call
+`ClosePoolWithKey(ctx, key)` for one registry key or `ClosePools(ctx)` for all
+currently registered pool and embedded-instance keys. `ClosePools` is
+idempotent, continues through per-key failures, and joins returned errors.
 
-Per-key teardown (`ClosePoolWithKey`) runs alongside process-wide shutdown: a
-service can release one keyed pool and its embedded Postgres at runtime, and
-whatever is left when the signal arrives is handled by `gracefulShutdown` (an
-already-closed key is a no-op for `ClosePoolWithKey`).
+Each close:
+1. Closes the keyed `pgxpool` and releases registered external resources.
+2. Stops the matching embedded Postgres instance through `stopWithForceKill`:
+   - SIGTERM sent directly to Postgres PID (via postmaster.pid) for shutdown initiation.
+   - `pg.Stop()` (pg_ctl smart mode) with configurable `stopTimeout` (default 15s); skipped for reused instances (`pg == nil`).
+   - SIGKILL fallback if shutdown fails or hangs.
+   - PID verification and stale `postmaster.pid` cleanup after exit.
+3. `stopWithForceKill` is also reused by `Connect()` replacement and error-cleanup paths.
+
+Callers must stop HTTP servers, River/workers, and other pool users before
+closing pools. Concurrent pool creation after `ClosePools` snapshots the
+registry is not coordinated by a package-wide shutdown flag; application
+shutdown ordering is the synchronization boundary.
 
 ## Configuration
 

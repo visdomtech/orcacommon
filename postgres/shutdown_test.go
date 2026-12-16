@@ -132,35 +132,6 @@ func TestSendPostgresSIGTERM_InvalidPID(t *testing.T) {
 	sendPostgresSIGTERM("test-invalid-pid", dataPath)
 }
 
-// TestShutdownDoneChannel_InitialState verifies that the shutdownDone channel
-// is open (not closed) when no shutdown signal has been received.
-// WaitForGracefulShutdown blocks on this channel, so it must not be closed
-// at package initialization.
-func TestShutdownDoneChannel_InitialState(t *testing.T) {
-	select {
-	case <-shutdownDone:
-		t.Fatal("shutdownDone should be open (not closed) before any shutdown signal is received")
-	default:
-		// Expected: channel is open, select falls through to default.
-	}
-}
-
-// TestConnect_RefusesDuringShutdown verifies that Connect() returns an
-// error when the shuttingDown flag is set, preventing new embedded Postgres
-// registrations after graceful shutdown has begun.
-func TestConnect_RefusesDuringShutdown(t *testing.T) {
-	shuttingDown.Store(true)
-	defer shuttingDown.Store(false)
-
-	_, err := Connect(t.Context(), "postgres:embedded:", "test-shutdown-guard")
-	if err == nil {
-		t.Fatal("expected error when shuttingDown is true")
-	}
-	if got := err.Error(); got != "embedded Postgres unavailable: shutdown in progress" {
-		t.Errorf("unexpected error message: %s", got)
-	}
-}
-
 // TestStopWithForceKill_ReusedInstance verifies that stopWithForceKill
 // correctly handles reused instances (pg == nil) by sending SIGTERM
 // and verifying the process exits. No pg.Stop() call is made.

@@ -257,6 +257,17 @@ func resolvePool(ctx context.Context, dbcfg DBConfig, key string) (*pgxpool.Pool
 // no-op and returns nil. After a successful close, OpenPoolWithKey with the
 // same key creates a fresh pool.
 //
+// Cleanup is best-effort: every release and stop step runs even if an earlier
+// one fails, and those failures are logged rather than returned, so the
+// returned error only reports an invalid (empty) key. ctx is forwarded to the
+// acquired-resource release callbacks; pgxpool.Close and the embedded stop
+// wait (bounded by stopTimeout) are not ctx-bounded.
+//
+// Callers serialize Open/Close transitions per key and stop pool users before
+// closing: a close must not race the first creation for the same key. A pool
+// opened only after the close removed its entry is a separate generation and is
+// not stopped by this call.
+//
 // Closing the "__shared__" pool (OpenPool) is allowed but drops the
 // process-wide singleton; no ClosePool() wrapper is provided.
 func ClosePoolWithKey(ctx context.Context, key string) error {
@@ -303,13 +314,18 @@ func ClosePoolWithKey(ctx context.Context, key string) error {
 }
 
 // ClosePools closes every pool and embedded Postgres instance currently
-// registered. It is idempotent and continues closing remaining keys if one
-// close fails, joining all returned errors.
+// registered. It is idempotent and attempts every registered key. Per-key
+// cleanup failures are logged by ClosePoolWithKey rather than aborting the
+// sweep; the returned error joins usage errors reported by individual closes
+// (for example an empty key), not the logged release/stop failures.
 //
 // Applications should call this after HTTP servers, background workers, and
 // other pool users have stopped. The postgres package does not install signal
-// handlers and does not coordinate concurrent pool creation; a pool opened
-// after ClosePools snapshots the registry is owned by the caller.
+// handlers and does not coordinate concurrent pool creation. Creation that
+// starts after ClosePools snapshots the registry, or is still in flight while
+// the sweep runs, is not coordinated by a package-wide shutdown flag; quiesce
+// creators and serialize Open/Close transitions per key so application
+// shutdown ordering is the synchronization boundary.
 func ClosePools(ctx context.Context) error {
 	keys := make(map[string]struct{})
 
@@ -686,8 +702,8 @@ func processExecutable(pid int) string {
 //
 // The key parameter identifies this connection for tracking embedded Postgres
 // instances released by ClosePoolWithKey or ClosePools. When called via
-// OpenPoolWithKey the key is the pool key; direct callers should supply a unique
-// non-empty string.
+// OpenPoolWithKey the key is the pool key; direct callers must also supply a
+// unique non-empty string. An empty key returns an error.
 //
 // If dbURL starts with "postgres:embedded:", it spins up an embedded Postgres instance automatically.
 // Query parameters after the prefix are parsed as options (e.g. "?datapath=/tmp/pgdata" sets the
@@ -707,6 +723,10 @@ func processExecutable(pid int) string {
 // The container is released through ClosePoolWithKey or ClosePools when the
 // caller is done with the registered pool.
 func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, error) {
+	if key == "" {
+		return nil, errors.New("non-empty key is required")
+	}
+
 	// Captured before dbURL is rewritten to a postgres:// URL below.
 	isEmbedded := IsEmbeddedPostgres(dbURL)
 

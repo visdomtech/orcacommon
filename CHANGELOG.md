@@ -11,6 +11,13 @@
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 * **postgres:** add `ClosePools(ctx)` for idempotent process-wide pool and embedded-instance cleanup
 
+## [0.19.0](https://github.com/visdomtech/orcacommon/compare/v0.18.4...v0.19.0) (2026-12-22)
+
+
+### Features
+
+* **litespaserver:** allow custom version manager implementations ([#58](https://github.com/visdomtech/orcacommon/issues/58)) ([bbe893b](https://github.com/visdomtech/orcacommon/commit/bbe893b78b78144ab75606cc405f326a52fd00f9))
+
 ## [0.18.4](https://github.com/visdomtech/orcacommon/compare/v0.18.3...v0.18.4) (2026-12-16)
 
 

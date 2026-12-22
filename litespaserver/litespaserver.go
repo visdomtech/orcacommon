@@ -6,9 +6,9 @@
 //
 // # Prerequisites
 //
-// Unless EmbeddedContent is used (which bypasses the database entirely),
-// consumers must create the "litespa_settings" table before calling NewServer.
-// See dao.go for the required DDL.
+// Unless EmbeddedContent or Config.VersionManager is used (both bypass the
+// built-in database manager), consumers must create the "litespa_settings"
+// table before calling NewServer. See dao.go for the required DDL.
 package litespaserver
 
 import (
@@ -32,9 +32,10 @@ type Config struct {
 	// "/unsubscribed.html") served via the CDN proxy alongside index.html.
 	StaticPaths []string
 
-	// DefaultVersion is seeded into the litespa_settings table when no
-	// version row exists yet. The caller should resolve environment-specific
-	// values (e.g. "v1.0.0" for prod, "b530c16" for dev) before passing.
+	// DefaultVersion is seeded into the litespa_settings table by the default
+	// Manager when no version row exists yet. The caller should resolve
+	// environment-specific values (e.g. "v1.0.0" for prod, "b530c16" for dev)
+	// before passing.
 	DefaultVersion string
 
 	// CSP overrides the default Content-Security-Policy source allow-lists.
@@ -65,8 +66,15 @@ type Config struct {
 	// FrontendName namespaces the version key in the litespa_settings table
 	// so multiple SPAs can share the same database. When empty (default),
 	// the key is "frontend.version". When non-empty, the key becomes
-	// "frontend.version.<FrontendName>".
+	// "frontend.version.<FrontendName>". The default Manager uses this field.
 	FrontendName string
+
+	// VersionManager, when non-nil, replaces the built-in Manager. Use it to
+	// resolve and store the frontend version in an application-owned system.
+	// When set, CDNVersion, DefaultVersion, FrontendName, and pool do not
+	// configure version resolution. When nil, NewServer builds the default
+	// Manager from those fields.
+	VersionManager VersionManager
 
 	// PublicAuth, when non-nil, enables ephemeral token authentication:
 	// the guest-session middleware is applied to SPA page responses, and

@@ -1,10 +1,7 @@
 # PostgreSQL Rebaseline Operator Guide
 
 This guide covers rollout and recovery for the guarded PostgreSQL rebaseline in
-`postgres`. For the design rationale, see
-[the rebaseline ADR](../adr-postgres-rebaseline.md). For the original gap
-analysis and Java comparison, see
-[the gap analysis](../postgres-rebaseline-gaps.md).
+`postgres`.
 
 ## What the feature does
 
@@ -289,8 +286,6 @@ active history have been verified.
 
 ## References
 
-- [ADR: PostgreSQL Rebaseline Operation](../adr-postgres-rebaseline.md)
-- [Gap analysis and Java comparison](../postgres-rebaseline-gaps.md)
 - [PostgreSQL module notes](../../postgres/AGENTS.md)
 - Implementation: `postgres/migrate.go`, `postgres/dbconfig.go`,
   `postgres/pool.go`

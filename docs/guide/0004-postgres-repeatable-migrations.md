@@ -1,10 +1,8 @@
 # PostgreSQL Repeatable Migrations Guide
 
 This guide covers the operator and consumer contract for repeatable SQL
-migrations in `postgres`. For the design rationale, see the
-[repeatable-migrations ADR](../adr-postgres-repeatable-migrations.md). For
-schema-history rebaseline, see the
-[rebaseline guide](postgres-rebaseline.md).
+migrations in `postgres`. For schema-history rebaseline, see the
+[rebaseline guide](0003-postgres-rebaseline.md).
 
 ## What the feature does
 
@@ -298,9 +296,8 @@ Useful checks:
 
 ## References
 
-- [ADR: PostgreSQL Repeatable Migrations](../adr-postgres-repeatable-migrations.md)
 - [PostgreSQL module notes](../../postgres/AGENTS.md)
-- [Rebaseline operator guide](postgres-rebaseline.md)
+- [Rebaseline operator guide](0003-postgres-rebaseline.md)
 - Implementation: `postgres/repeatable.go`, `postgres/migrate.go`
 - Tests: `postgres/repeatable_test.go`; real-PostgreSQL integration coverage is
   in `postgres/repeatable_integration_test.go` under the `integration` build tag.

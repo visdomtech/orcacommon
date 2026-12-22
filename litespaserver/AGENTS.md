@@ -29,10 +29,13 @@ Request → Server.ServeRoot()
 ### `Server` (`serve.go`)
 Entry point. Routes requests to static-file or SPA-index paths. Applies security headers (`Cache-Control: no-store`, `X-Frame-Options`, `Referrer-Policy`, `X-Content-Type-Options`, CSP). Owns the version-keyed `indexCache` (capacity 10, arbitrary eviction — not LRU) and `singleflight.Group` for CDN fetches. `render` applies `Config.IndexTransform` (when set) to every index.html response before nonce substitution, so `indexCache` only ever holds the raw CDN body and a per-request rewrite never invalidates it.
 
-Public methods: `ServeRoot(w, r)`, `RefreshVersion(ctx)`, `Manager() *Manager`, `FlushCache()`. `FlushCache` fully clears the index cache and is auto-called via `Manager.OnChange` after a version update — consumers should expect a cold-cache fetch on the next request after a version change.
+Public methods: `ServeRoot(w, r)`, `RefreshVersion(ctx)`, `Manager() VersionManager`, `FlushCache()`. `FlushCache` fully clears the index cache. It is not registered automatically; consumers that want automatic invalidation after `SetVersion` must call `server.Manager().OnChange(server.FlushCache)` so the next request after a version change fetches from a cold cache.
+
+### `VersionManager` interface (`version.go`)
+Defines the version manager contract used by `Server`: `Version(ctx) string`, `ForceRefresh(ctx)`, `SetVersion(ctx, candidate) bool`, and `OnChange(fn func())`. Set `Config.VersionManager` to replace the default implementation.
 
 ### `Manager` (`version.go`)
-Owns frontend version resolution via a `versionProvider` interface:
+Default `VersionManager` implementation. Owns frontend version resolution via a private `versionProvider` interface:
 - **`staticProvider`** — fixed version from config (when `CDNVersion` is set or embedded mode).
 - **`dbProvider`** — reads from `litespa_settings` table with a 5-minute TTL cache (singleflight-guarded). Falls back to cached value on DB error.
 
@@ -74,20 +77,22 @@ litespaserver.Config{
     EmbeddedContent: embeddedFS,                     // fs.FS for local dev (bypasses CDN + DB)
     IndexTransform:  transformIndex,                 // optional per-request HTML rewrite; output must be trusted
     FrontendName:    "admin",                        // namespaces version key for multi-SPA
+    VersionManager:  myVersionManager,               // optional custom VersionManager; nil uses the built-in Manager
     PublicAuth:      &ephemeralauth.Config{...},     // optional ephemeral token auth
 }
 ```
 
 ### Version resolution priority
-1. `EmbeddedContent` non-nil → version locked to `"embedded"`, DB never touched.
-2. `CDNVersion` non-empty → version locked, DB never touched.
-3. Otherwise → `dbProvider` reads from `litespa_settings` table, seeded with `DefaultVersion` if absent.
+1. `Config.VersionManager` non-nil → the custom implementation resolves the version. `CDNVersion`, `DefaultVersion`, `FrontendName`, and the pool do not configure version resolution.
+2. `EmbeddedContent` non-nil → version locked to `"embedded"`, DB never touched.
+3. `CDNVersion` non-empty → version locked, DB never touched.
+4. Otherwise → `dbProvider` reads from `litespa_settings` table, seeded with `DefaultVersion` if absent.
 
-`FrontendName` namespaces the `litespa_settings` row key so multiple SPAs can share one database. Empty = `frontend.version`; non-empty = `frontend.version.<FrontendName>`.
+`FrontendName` namespaces the `litespa_settings` row key so multiple SPAs can share one database. Empty = `frontend.version`; non-empty = `frontend.version.<FrontendName>`. The default `Manager` uses this field.
 
 ## Prerequisites
 
-Unless `EmbeddedContent` is used, consumers must create the `litespa_settings` table before calling `NewServer`. See `dao.go` for the required DDL.
+Unless `EmbeddedContent` or a custom `Config.VersionManager` is used, consumers must create the `litespa_settings` table before calling `NewServer`. See `dao.go` for the required DDL.
 
 ## Ephemeral Auth Integration (`PublicAuth`)
 

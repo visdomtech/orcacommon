@@ -78,6 +78,23 @@ func (p *dbProvider) reload(ctx context.Context, fallback string) string {
 	return v
 }
 
+// VersionManager resolves and persists the live frontend version. Manager is
+// the default implementation. Set Config.VersionManager to supply a custom
+// implementation.
+type VersionManager interface {
+	// Version returns the current frontend version.
+	Version(ctx context.Context) string
+	// ForceRefresh reloads the version from its backing source.
+	ForceRefresh(ctx context.Context)
+	// SetVersion validates candidate and persists it. It reports whether the
+	// version was accepted.
+	SetVersion(ctx context.Context, candidate string) bool
+	// OnChange registers a callback that runs after a successful SetVersion.
+	OnChange(fn func())
+}
+
+var _ VersionManager = (*Manager)(nil)
+
 // Manager owns frontend version resolution.
 type Manager struct {
 	cdn      string

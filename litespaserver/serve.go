@@ -34,7 +34,7 @@ type Server struct {
 	cdn      string
 	embedded fs.FS // nil when no embedded content
 	csp      CSPConfig
-	manager  *Manager
+	manager  VersionManager
 	static   *staticRetriever
 	fetcher  *fetcher
 
@@ -53,16 +53,24 @@ type Server struct {
 	wrappedServeRoot http.Handler // cached guest-middleware-wrapped serveRootInner
 }
 
-// NewServer builds a Server from the provided Config. pool is used for the
-// version manager's DB-backed provider (ignored when cfg.CDNVersion or
+// NewServer builds a Server from the provided Config. When cfg.VersionManager
+// is non-nil, the server uses that implementation for version resolution and
+// does not build the default Manager. Otherwise, pool is used for the version
+// manager's DB-backed provider (ignored when cfg.CDNVersion or
 // cfg.EmbeddedContent is set).
 func NewServer(ctx context.Context, pool *pgxpool.Pool, cfg Config) *Server {
 	embedded := resolveEmbedded(cfg.EmbeddedContent)
+	manager := cfg.VersionManager
+	if manager == nil {
+		manager = NewManager(ctx, pool, cfg, embedded)
+	} else {
+		slog.InfoContext(ctx, "litespaserver: using custom version manager")
+	}
 	s := &Server{
 		cdn:            cfg.CDNPrefix,
 		embedded:       embedded,
 		csp:            cfg.CSP,
-		manager:        NewManager(ctx, pool, cfg, embedded),
+		manager:        manager,
 		static:         newStaticRetriever(nil, cfg.StaticPaths),
 		fetcher:        newFetcher(nil),
 		indexTransform: cfg.IndexTransform,
@@ -114,13 +122,13 @@ func resolveEmbedded(f fs.FS) fs.FS {
 	return f
 }
 
-// RefreshVersion reloads the live version from the database.
+// RefreshVersion reloads the live version from its backing source.
 func (s *Server) RefreshVersion(ctx context.Context) {
 	s.manager.ForceRefresh(ctx)
 }
 
-// Manager exposes the underlying version manager (e.g. for SetVersion wiring).
-func (s *Server) Manager() *Manager { return s.manager }
+// Manager exposes the version manager (e.g. for SetVersion wiring).
+func (s *Server) Manager() VersionManager { return s.manager }
 
 // SetCSP replaces the active CSP configuration and flushes the page cache
 // so the next request uses the new policy. Safe for concurrent use.

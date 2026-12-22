@@ -29,7 +29,7 @@ Request → Server.ServeRoot()
 ### `Server` (`serve.go`)
 Entry point. Routes requests to static-file or SPA-index paths. Applies security headers (`Cache-Control: no-store`, `X-Frame-Options`, `Referrer-Policy`, `X-Content-Type-Options`, CSP). Owns the version-keyed `indexCache` (capacity 10, arbitrary eviction — not LRU) and `singleflight.Group` for CDN fetches. `render` applies `Config.IndexTransform` (when set) to every index.html response before nonce substitution, so `indexCache` only ever holds the raw CDN body and a per-request rewrite never invalidates it.
 
-Public methods: `ServeRoot(w, r)`, `RefreshVersion(ctx)`, `Manager() VersionManager`, `FlushCache()`. `FlushCache` fully clears the index cache and is auto-called via `Manager.OnChange` after a version update — consumers should expect a cold-cache fetch on the next request after a version change.
+Public methods: `ServeRoot(w, r)`, `RefreshVersion(ctx)`, `Manager() VersionManager`, `FlushCache()`. `FlushCache` fully clears the index cache. It is not registered automatically; consumers that want automatic invalidation after `SetVersion` must call `server.Manager().OnChange(server.FlushCache)` so the next request after a version change fetches from a cold cache.
 
 ### `VersionManager` interface (`version.go`)
 Defines the version manager contract used by `Server`: `Version(ctx) string`, `ForceRefresh(ctx)`, `SetVersion(ctx, candidate) bool`, and `OnChange(fn func())`. Set `Config.VersionManager` to replace the default implementation.

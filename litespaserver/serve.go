@@ -63,6 +63,8 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, cfg Config) *Server {
 	manager := cfg.VersionManager
 	if manager == nil {
 		manager = NewManager(ctx, pool, cfg, embedded)
+	} else {
+		slog.InfoContext(ctx, "litespaserver: using custom version manager")
 	}
 	s := &Server{
 		cdn:            cfg.CDNPrefix,

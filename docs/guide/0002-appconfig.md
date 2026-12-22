@@ -488,7 +488,7 @@ environment and credentials.
 | List lookup | Casts to `List<String>`. | Requires string elements and returns a new slice. |
 | Numbers | Jackson numeric types. | Text preserves the JSON number literal. |
 
-See [`docs/adr/adr-appconfig.md`](../adr/adr-appconfig.md) for the rationale and
+See [`docs/adr/0002-adr-appconfig.md`](../adr/0002-adr-appconfig.md) for the rationale and
 trade-offs behind these choices.
 
 ## Common startup errors

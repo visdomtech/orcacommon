@@ -171,5 +171,5 @@
 //   - Numbers keep their literal form.
 //   - The merged configuration is never logged.
 //
-// See docs/adr/adr-appconfig.md for the full decision record.
+// See docs/adr/0002-adr-appconfig.md for the full decision record.
 package appconfig

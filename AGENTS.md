@@ -12,9 +12,12 @@ Shared Go library for Visdom/Orca services. It provides layered JSON configurati
 ```
 orcacommon/
 ├── appconfig/          Layered JSON configuration, substitution, ENV/GCP resolution, environment normalization
+├── authclient/         Typed HTTP client for auth-go /console/* and OAuth2 vault APIs (own DTO mirror)
+├── authn/              JWT claim constants, claims type/context helpers, unverified decode, RFC 9728 helpers
 ├── configstoreclient/  Stdlib Go SDK for the config store HTTP API and SSE event stream
 ├── email/              Mailgun transactional email sender
 ├── ephemeralauth/      Short-lived JWT gating for public API endpoints
+├── humax/              Shared Huma v2 config, error model, per-router API cache, op registration, 404/405
 ├── lazy/              Generic thread-safe lazy initializer (singleflight + atomic.Pointer)
 ├── litespaserver/      CDN-hosted SPA server with CSP nonce injection and CSP DB persistence
 ├── postgres/           PostgreSQL pool, migrations (Atlas), SQLSTATE/Querier helpers, Cloud SQL, embedded PG
@@ -23,7 +26,7 @@ orcacommon/
 
 Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres` has no package-level shutdown side effect: applications own signal handling and drain ordering, then close pools explicitly with `postgres.ClosePools` or `postgres.ClosePoolWithKey`.
 
-> **Internal dependencies:** `postgres/` imports `appconfig/` (`DBConfigFromReader`) and `utils/` (embedded-PG probes, `GetFreePort`). `email/` imports `appconfig/` (`MailgunConfigFromReader`). `configstoreclient/` and `litespaserver/` import `utils/` (`ValidateBaseURL`, `ReadBounded`, `DrainAndClose`). `litespaserver/` also imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. No cycles.
+> **Internal dependencies:** `postgres/` imports `appconfig/` (`DBConfigFromReader`) and `utils/` (embedded-PG probes, `GetFreePort`). `email/` imports `appconfig/` (`MailgunConfigFromReader`). `configstoreclient/`, `authclient/`, and `litespaserver/` import `utils/` (`ValidateBaseURL`, `ReadBounded`, `DrainAndClose`). `authclient/` imports `github.com/google/uuid`; `humax/` imports `github.com/danielgtaylor/huma/v2` and `github.com/gorilla/mux`; `authn/` imports stdlib only. `litespaserver/` also imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. No cycles.
 
 ---
 
@@ -60,6 +63,18 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 ### 8. [Config Store Client](configstoreclient/doc.go)
 * **Responsibility**: Stdlib-only typed HTTP and SSE client for the auth-go config store API (`/configstore/v1`). Moved from `auth-go/configstoreclient`, which keeps a deprecated alias shim for one release cycle.
 * **Path**: `configstoreclient/`
+
+### 9. [Auth Client](authclient/AGENTS.md)
+* **Responsibility**: Typed HTTP client for auth-go `/console/*` and OAuth2 vault endpoints with its own DTO mirror, bounded reads, and typed `APIError`. Moved from `orcaagents/service/authclient`.
+* **Path**: `authclient/`
+
+### 10. [Authn](authn/doc.go)
+* **Responsibility**: Canonical JWT claim/cookie/role constants, `Claims` type with `AudienceStrings`, context helpers, `ParseUnverifiedClaims` (signature verification belongs to the LB/gateway), and RFC 9728 bearer challenges.
+* **Path**: `authn/`
+
+### 11. [Huma Extensions](humax/humax.go)
+* **Responsibility**: Shared Huma v2 config (`{"error":...}` `StatusError`, 422→400 collapse, 10 MiB multipart default), spec-path normalization with collision panic, per-router `RouterCache`, `RegisterOp` defaults, CORS-aware 404/405 handlers.
+* **Path**: `humax/`
 
 ---
 

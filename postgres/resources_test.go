@@ -148,9 +148,8 @@ func TestClosePoolWithKeyClosesTheCloudSQLDialer(t *testing.T) {
 
 // TestStopReleasesTheDirectoriesAnInstanceCreated covers the disk half of the
 // same symmetry: an auto-created data directory (~47 MB) and the runtime
-// scratch directory go away with the server, a data
-// path the caller named stays, and neither is deleted while the postmaster could
-// still be running underneath it.
+// scratch directory are removed on stop. A caller-named data path is preserved,
+// and neither is deleted while the postmaster could still be running.
 func TestStopReleasesTheDirectoriesAnInstanceCreated(t *testing.T) {
 	t.Run("created", func(t *testing.T) {
 		dataPath := t.TempDir()

@@ -81,8 +81,8 @@ Low-level connection function. Detects three special URL prefixes:
 | Path | Contents | Lifetime |
 |---|---|---|
 | `Storage.CacheDir` (default `os.UserCacheDir()/embedded-postgres/v2`) | Extracted Postgres `18.6.1` archives and the v2 supervisor binary | Shared across keys and processes. v2 checks archive SHA-256 and a `.complete` marker, and locks cache entries across processes. |
-| `embeddedRuntimePath(key)` (`Storage.WorkDir`): `$TMPDIR/orcacommon-embedded-pg/<key>` | Parent for a unique `embedded-postgres-*` session child per start | v2 removes only the unique child on `Close` or failed start. `Connect` removes the parent on stop and on failure. |
-| `DataDir` (`?datapath=`) | Cluster data files and `embedded-postgres.log` | v2 never upgrades a data directory automatically. `Connect` removes it on stop only when `Connect` created it. |
+| `embeddedRuntimePath(key)` (`Storage.WorkDir`): `$TMPDIR/orcacommon-embedded-pg/<key>` | Parent for a unique `embedded-postgres-*` session child per start | v2 removes only the unique child on `Close` or failed start. `Connect` removes the parent only when empty, so concurrent sessions under one key stay intact. |
+| `DataDir` (`?datapath=`) | Cluster data files and `embedded-postgres.log` (non-Windows symlink target) | v2 never upgrades a data directory automatically. `Connect` removes it on stop only when `Connect` created it. |
 
 Provisioning, start, and lock rules:
 

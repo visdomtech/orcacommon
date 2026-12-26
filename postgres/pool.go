@@ -132,7 +132,7 @@ type embeddedInstance struct {
 	pid          int                                // Postgres process PID; 0 means no process to stop
 	dataPath     string                             // Postgres data directory (for PID file verification and cleanup)
 	ownsDataPath bool                               // true when Connect auto-created the data directory (cleaned up on stop)
-	runtimePath  string                             // parent scratch directory for v2 session work dirs (cleaned up on stop)
+	runtimePath  string                             // parent scratch directory for v2 session work dirs (removed when empty on stop)
 }
 
 // OpenPool returns the process-wide singleton pgxpool connection.
@@ -442,9 +442,15 @@ forceKill:
 		removeStalePIDFile(key, pidFile)
 	}
 
-	// Clean up directories we created.
+	// Clean up directories we created. v2 already removes a started instance's
+	// session child on Close, so remove only an empty parent to leave concurrent
+	// sessions sharing this key's work directory untouched.
 	if inst.runtimePath != "" {
-		if err := os.RemoveAll(inst.runtimePath); err != nil {
+		if inst.server != nil {
+			if err := os.Remove(inst.runtimePath); err != nil && !os.IsNotExist(err) {
+				slog.Debug("embedded runtime parent not removed", "key", key, "path", inst.runtimePath, "error", err)
+			}
+		} else if err := os.RemoveAll(inst.runtimePath); err != nil {
 			slog.Warn("could not remove runtime directory", "key", key, "path", inst.runtimePath, "error", err)
 		}
 	}
@@ -638,7 +644,7 @@ func redirectServerLog(logFilePath string) embeddedpostgres.Hook {
 		if err != nil {
 			return nil, fmt.Errorf("resolve server log path: %w", err)
 		}
-		f, err := os.OpenFile(absLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		f, err := os.OpenFile(absLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("open persistent server log: %w", err)
 		}
@@ -737,6 +743,12 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 			if err != nil {
 				return nil, fmt.Errorf("create temp data path: %w", err)
 			}
+		} else {
+			var err error
+			effectiveDataPath, err = filepath.Abs(effectiveDataPath)
+			if err != nil {
+				return nil, fmt.Errorf("resolve data path: %w", err)
+			}
 		}
 
 		// Hold the data path for the whole probe → start → register section so a
@@ -793,10 +805,10 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 				return nil, fmt.Errorf("create runtime directory: %w", err)
 			}
 
-			// cleanup removes what this branch created: the runtime scratch
-			// directory and, when Connect created it, the data directory.
+			// cleanup removes the runtime parent when empty and, when Connect
+			// created it, the data directory.
 			cleanup := func() {
-				_ = os.RemoveAll(runtimeDir)
+				_ = os.Remove(runtimeDir)
 				if ownsData {
 					_ = os.RemoveAll(effectiveDataPath)
 				}

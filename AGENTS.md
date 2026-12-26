@@ -18,15 +18,18 @@ orcacommon/
 ├── email/              Mailgun transactional email sender
 ├── ephemeralauth/      Short-lived JWT gating for public API endpoints
 ├── humax/              Shared Huma v2 config, error model, per-router API cache, op registration, 404/405
+├── httpserver/         HTTP server (SSE shutdown channel), middleware, redacted debug logging, SSE, CORS
 ├── lazy/              Generic thread-safe lazy initializer (singleflight + atomic.Pointer)
-├── litespaserver/      CDN-hosted SPA server with CSP nonce injection and CSP DB persistence
-├── postgres/           PostgreSQL pool, migrations (Atlas), SQLSTATE/Querier helpers, Cloud SQL, embedded PG
+├── litespaserver/      CDN-hosted SPA server with CSP nonce injection, CSP DB persistence, refresh handler
+├── postgres/           PostgreSQL pool, migrations (Atlas), SQLSTATE/Querier helpers, RestoreDump, embedded PG
+├── ratelimit/          Per-key token-bucket and fixed-window rate limiters (LRU + idle eviction)
+├── slack/              Slack webhook validation/delivery with retries, chat.postMessage bot client, mrkdwn
 └── utils/              Conversion, HTTP/URL/SSRF safety, client IP resolution, slog helpers, embedded PG probes
 ```
 
 Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres` has no package-level shutdown side effect: applications own signal handling and drain ordering, then close pools explicitly with `postgres.ClosePools` or `postgres.ClosePoolWithKey`.
 
-> **Internal dependencies:** `postgres/` imports `appconfig/` (`DBConfigFromReader`) and `utils/` (embedded-PG probes, `GetFreePort`). `email/` imports `appconfig/` (`MailgunConfigFromReader`). `configstoreclient/`, `authclient/`, and `litespaserver/` import `utils/` (`ValidateBaseURL`, `ReadBounded`, `DrainAndClose`). `authclient/` imports `github.com/google/uuid`; `humax/` imports `github.com/danielgtaylor/huma/v2` and `github.com/gorilla/mux`; `authn/` imports stdlib only. `litespaserver/` also imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. No cycles.
+> **Internal dependencies:** `postgres/` imports `appconfig/` (`DBConfigFromReader`) and `utils/` (embedded-PG probes, `GetFreePort`). `email/` imports `appconfig/` (`MailgunConfigFromReader`). `configstoreclient/`, `authclient/`, and `litespaserver/` import `utils/` (`ValidateBaseURL`, `ReadBounded`, `DrainAndClose`). `authclient/` imports `github.com/google/uuid`; `humax/` imports `github.com/danielgtaylor/huma/v2` and `github.com/gorilla/mux`; `authn/` imports stdlib only. `httpserver/` and `slack/` import `utils/` only (stdlib-first). `ratelimit/` imports `golang.org/x/time/rate` and stdlib. `litespaserver/refresh.go` adds no external deps. `litespaserver/` also imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. No cycles.
 
 ---
 
@@ -75,6 +78,18 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 ### 11. [Huma Extensions](humax/humax.go)
 * **Responsibility**: Shared Huma v2 config (`{"error":...}` `StatusError`, 422→400 collapse, 10 MiB multipart default), spec-path normalization with collision panic, per-router `RouterCache`, `RegisterOp` defaults, CORS-aware 404/405 handlers.
 * **Path**: `humax/`
+
+### 12. [HTTP Server](httpserver/doc.go)
+* **Responsibility**: `http.Server` construction with `ReadHeaderTimeout` default and SSE-friendly shutdown channel (`WithShutdown`/`ShutdownFromContext`); middleware (`Recovery`, `StripTrailingSlash`, `BodyLimit`, `Logging`, `ErrorResponseLogger`, `CORS` — never `*` + credentials); redacted diagnostic logging (`DebugTransport`, `SanitizeHeaders`); `SSEWriter` with per-write deadlines. Stdlib only.
+* **Path**: `httpserver/`
+
+### 13. [Slack](slack/doc.go)
+* **Responsibility**: Incoming webhook URL validation (`hooks.slack.com`/`hooks.slack-gov.com`, HTTPS only), `PostWebhook` retry policy with URL-secret-safe errors, bot `chat.postMessage` client (`UserIDFromMeta`), and `mrkdwn` escape/truncate/date-token helpers.
+* **Path**: `slack/`
+
+### 14. [Rate Limit](ratelimit/doc.go)
+* **Responsibility**: Per-key token-bucket (`BucketLimiter`) and fixed-window (`WindowLimiter`) rate limiters with SHA-256 map keys, LRU/idle eviction, and dynamic limit updates.
+* **Path**: `ratelimit/`
 
 ---
 

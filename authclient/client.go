@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/visdomtech/orcacommon/authapi"
 	"github.com/visdomtech/orcacommon/utils"
 )
 
@@ -76,9 +79,30 @@ func (c *Client) ListUsersByWorkspace(ctx context.Context, workspaceID int64) ([
 	return users, nil
 }
 
+// ListUsersWithSystem lists user accounts across customers or a workspace,
+// passing includeSystem=true so system/service accounts are included.
+func (c *Client) ListUsersWithSystem(ctx context.Context, workspaceID *int64, includeSystem bool) ([]UserCustomer, error) {
+	q := url.Values{}
+	if workspaceID != nil {
+		q.Set("workspaceId", strconv.FormatInt(*workspaceID, 10))
+	}
+	if includeSystem {
+		q.Set("includeSystem", "true")
+	}
+	path := "/console/useraccounts"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var users []UserCustomer
+	if err := c.getJSON(ctx, path, &users); err != nil {
+		return nil, fmt.Errorf("list users with system: %w", err)
+	}
+	return users, nil
+}
+
 // SearchUsers calls POST /console/useraccounts/search.
 // Returns paginated results with an optional pageKey for the next page.
-func (c *Client) SearchUsers(ctx context.Context, req SearchUsersRequest) (*SearchUsersResponse, error) {
+func (c *Client) SearchUsers(ctx context.Context, req authapi.SearchAccountsRequest) (*SearchUsersResponse, error) {
 	var resp SearchUsersResponse
 	if err := c.postJSON(ctx, "/console/useraccounts/search", req, &resp); err != nil {
 		return nil, fmt.Errorf("search users: %w", err)
@@ -98,7 +122,7 @@ func (c *Client) GetUser(ctx context.Context, userID int64) (*UserAccountWithMFA
 
 // CreateUser calls POST /console/useraccounts/create.
 // Returns the new user's global ID.
-func (c *Client) CreateUser(ctx context.Context, req CreateUserRequest) (string, error) {
+func (c *Client) CreateUser(ctx context.Context, req authapi.CreateAccountRequest) (string, error) {
 	var resp struct {
 		GlobalID string `json:"globalId"`
 	}
@@ -109,7 +133,7 @@ func (c *Client) CreateUser(ctx context.Context, req CreateUserRequest) (string,
 }
 
 // UpdateUser calls POST /console/useraccounts/update.
-func (c *Client) UpdateUser(ctx context.Context, req UpdateUserRequest) error {
+func (c *Client) UpdateUser(ctx context.Context, req authapi.UpdateAccountInfoRequest) error {
 	if err := c.postJSON(ctx, "/console/useraccounts/update", req, nil); err != nil {
 		return fmt.Errorf("update user: %w", err)
 	}
@@ -117,7 +141,7 @@ func (c *Client) UpdateUser(ctx context.Context, req UpdateUserRequest) error {
 }
 
 // SetPassword calls POST /console/useraccounts/setpassword.
-func (c *Client) SetPassword(ctx context.Context, req SetPasswordRequest) error {
+func (c *Client) SetPassword(ctx context.Context, req authapi.UpdatePasswordRequest) error {
 	if err := c.postJSON(ctx, "/console/useraccounts/setpassword", req, nil); err != nil {
 		return fmt.Errorf("set password: %w", err)
 	}
@@ -148,7 +172,7 @@ func (c *Client) RemoveTOTP(ctx context.Context, userID int64) error {
 // --- Impersonation ---
 
 // LoginAs calls POST /console/useraccounts/{userId}/loginas.
-func (c *Client) LoginAs(ctx context.Context, userID int64, req LoginAsRequest) (*LoginAsResponse, error) {
+func (c *Client) LoginAs(ctx context.Context, userID int64, req authapi.ConsoleLoginAsRequest) (*LoginAsResponse, error) {
 	var resp LoginAsResponse
 	path := fmt.Sprintf("/console/useraccounts/%d/loginas", userID)
 	if err := c.postJSON(ctx, path, req, &resp); err != nil {
@@ -169,7 +193,7 @@ func (c *Client) ListRoles(ctx context.Context) ([]Role, error) {
 }
 
 // CreateRole calls POST /console/roles.
-func (c *Client) CreateRole(ctx context.Context, req CreateRoleRequest) (*Role, error) {
+func (c *Client) CreateRole(ctx context.Context, req authapi.CreateRoleRequest) (*Role, error) {
 	var role Role
 	if err := c.postJSON(ctx, "/console/roles", req, &role); err != nil {
 		return nil, fmt.Errorf("create role: %w", err)
@@ -217,7 +241,7 @@ func (c *Client) ListRolesForUser(ctx context.Context, workspaceID, userID int64
 }
 
 // AddRole calls POST /console/workspaces/{workspaceId}/users/{userId}/roles.
-func (c *Client) AddRole(ctx context.Context, workspaceID, userID int64, req AddRoleRequest) (*RoleMember, error) {
+func (c *Client) AddRole(ctx context.Context, workspaceID, userID int64, req authapi.AddRoleRequest) (*RoleMember, error) {
 	var rm RoleMember
 	path := fmt.Sprintf("/console/workspaces/%d/users/%d/roles", workspaceID, userID)
 	if err := c.postJSON(ctx, path, req, &rm); err != nil {
@@ -330,7 +354,7 @@ func (c *Client) GetCustomer(ctx context.Context, customerID int64) (*Customer, 
 
 // UpdateCustomer calls PATCH /console/customers/{customerId}.
 // Returns the updated customer.
-func (c *Client) UpdateCustomer(ctx context.Context, customerID int64, req UpdateCustomerRequest) (*Customer, error) {
+func (c *Client) UpdateCustomer(ctx context.Context, customerID int64, req authapi.CustomerUpdateRequest) (*Customer, error) {
 	var customer Customer
 	path := fmt.Sprintf("/console/customers/%d", customerID)
 	if err := c.do(ctx, http.MethodPatch, path, req, &customer); err != nil {
@@ -348,6 +372,101 @@ func (c *Client) ListAllAPIKeys(ctx context.Context) (map[string]APIKeyInfo, err
 		return nil, fmt.Errorf("list all api keys: %w", err)
 	}
 	return keys, nil
+}
+
+// --- MCP OAuth grants ---
+
+// ListUserMCPOAuthGrants lists a user's MCP OAuth refresh-token grants via
+// GET /console/useraccounts/{userId}/mcpoauth-grants.
+func (c *Client) ListUserMCPOAuthGrants(ctx context.Context, userID int64) ([]authapi.MCPOAuthGrant, error) {
+	var grants []authapi.MCPOAuthGrant
+	path := fmt.Sprintf("/console/useraccounts/%d/mcpoauth-grants", userID)
+	if err := c.getJSON(ctx, path, &grants); err != nil {
+		return nil, fmt.Errorf("list user mcp oauth grants: %w", err)
+	}
+	return grants, nil
+}
+
+// RevokeUserMCPOAuthGrant revokes one MCP OAuth grant family via
+// DELETE /console/useraccounts/{userId}/mcpoauth-grants/{familyId}.
+func (c *Client) RevokeUserMCPOAuthGrant(ctx context.Context, userID int64, familyID string) (*authapi.MCPOAuthGrantRevokeResult, error) {
+	var res authapi.MCPOAuthGrantRevokeResult
+	path := fmt.Sprintf("/console/useraccounts/%d/mcpoauth-grants/%s", userID, url.PathEscape(familyID))
+	if err := c.do(ctx, http.MethodDelete, path, nil, &res); err != nil {
+		return nil, fmt.Errorf("revoke user mcp oauth grant: %w", err)
+	}
+	return &res, nil
+}
+
+// --- Invitations ---
+
+// InvitationListFilter holds optional query filters for ListInvitations.
+// Status must be one of PENDING, REGISTERED, or REVOKED when non-empty.
+type InvitationListFilter struct {
+	Status authapi.InvitationStatus
+	Email  string
+}
+
+// ListInvitations lists email invitations via GET /console/invitations.
+func (c *Client) ListInvitations(ctx context.Context, filter InvitationListFilter) ([]authapi.EmailInvitation, error) {
+	q := url.Values{}
+	if filter.Status != "" {
+		q.Set("status", string(filter.Status))
+	}
+	if filter.Email != "" {
+		q.Set("email", filter.Email)
+	}
+	path := "/console/invitations"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	var invs []authapi.EmailInvitation
+	if err := c.getJSON(ctx, path, &invs); err != nil {
+		return nil, fmt.Errorf("list invitations: %w", err)
+	}
+	return invs, nil
+}
+
+// GetInvitation fetches an invitation via GET /console/invitations/{invitationId}.
+func (c *Client) GetInvitation(ctx context.Context, invitationID int64) (*authapi.EmailInvitation, error) {
+	var inv authapi.EmailInvitation
+	path := fmt.Sprintf("/console/invitations/%d", invitationID)
+	if err := c.getJSON(ctx, path, &inv); err != nil {
+		return nil, fmt.Errorf("get invitation: %w", err)
+	}
+	return &inv, nil
+}
+
+// CreateInvitation creates and sends an invitation via POST /console/invitations.
+// auth-go returns HTTP 201 with InvitationSendResponse.
+func (c *Client) CreateInvitation(ctx context.Context, req authapi.InvitationCreateRequest) (*authapi.InvitationSendResponse, error) {
+	var resp authapi.InvitationSendResponse
+	if err := c.postJSON(ctx, "/console/invitations", req, &resp); err != nil {
+		return nil, fmt.Errorf("create invitation: %w", err)
+	}
+	return &resp, nil
+}
+
+// ResendInvitation rotates the token and resends an invitation via
+// POST /console/invitations/{invitationId}/resend.
+func (c *Client) ResendInvitation(ctx context.Context, invitationID int64) (*authapi.InvitationSendResponse, error) {
+	var resp authapi.InvitationSendResponse
+	path := fmt.Sprintf("/console/invitations/%d/resend", invitationID)
+	if err := c.do(ctx, http.MethodPost, path, nil, &resp); err != nil {
+		return nil, fmt.Errorf("resend invitation: %w", err)
+	}
+	return &resp, nil
+}
+
+// RevokeInvitation revokes a pending invitation via
+// DELETE /console/invitations/{invitationId}.
+func (c *Client) RevokeInvitation(ctx context.Context, invitationID int64) (*authapi.EmailInvitation, error) {
+	var inv authapi.EmailInvitation
+	path := fmt.Sprintf("/console/invitations/%d", invitationID)
+	if err := c.do(ctx, http.MethodDelete, path, nil, &inv); err != nil {
+		return nil, fmt.Errorf("revoke invitation: %w", err)
+	}
+	return &inv, nil
 }
 
 // --- HTTP helpers ---

@@ -1,13 +1,13 @@
 # Auth Client — `authclient`
 
-A typed HTTP client for auth-go's `/console/*` management routes and OAuth2 vault endpoints. Owns its own DTO mirror so callers incur **no runtime dependency** on auth-go (moved from `orcaagents/service/authclient`).
+A typed HTTP client for auth-go's `/console/*` management routes and OAuth2 vault endpoints. Shares canonical wire DTOs from `orcacommon/authapi` so callers incur **no runtime dependency** on auth-go (moved from `orcaagents/service/authclient`).
 
 ---
 
 ## Responsibility
 
 - Provide a `Client` that calls auth-go's existing `/console/*` management endpoints
-- Mirror auth-go's `internal/model` DTO types locally (no `auth-go/internal` import)
+- Use canonical wire DTOs from `orcacommon/authapi` (type aliases in `types.go`) plus local response projections, with no `auth-go` import
 - Handle the **bare-JSON** response format used by console endpoints (NOT the
   `{"success":...}` wrapper used by `/auth/*` endpoints)
 - Turn non-2xx responses into `*APIError{StatusCode, Message}` (`errors.As`-friendly; formats `status %d: %s` or `status %d`)
@@ -37,6 +37,7 @@ func New(baseURL string, httpClient *http.Client) (*Client, error)
 |--------|------|---------------|
 | `ListUsers(ctx)` | GET | `/console/useraccounts` |
 | `ListUsersByWorkspace(ctx, workspaceID)` | GET | `/console/useraccounts?workspaceId={id}` |
+| `ListUsersWithSystem(ctx, workspaceID, includeSystem)` | GET | `/console/useraccounts?includeSystem=true[&workspaceId={id}]` |
 | `SearchUsers(ctx, req)` | POST | `/console/useraccounts/search` |
 | `GetUser(ctx, userID)` | GET | `/console/useraccounts/{userId}` |
 | `CreateUser(ctx, req)` | POST | `/console/useraccounts/create` |
@@ -63,21 +64,26 @@ func New(baseURL string, httpClient *http.Client) (*Client, error)
 | `ListRolesForUser(ctx, workspaceID, userID)` | GET | `/console/workspaces/{workspaceId}/users/{userId}/roles` |
 | `AddRole(ctx, workspaceID, userID, req)` | POST | `/console/workspaces/{workspaceId}/users/{userId}/roles` |
 | `RemoveRole(ctx, workspaceID, userID, roleID)` | DELETE | `/console/workspaces/{workspaceId}/users/{userId}/roles/{roleId}` |
+| `ListUserMCPOAuthGrants(ctx, userID)` | GET | `/console/useraccounts/{userId}/mcpoauth-grants` |
+| `RevokeUserMCPOAuthGrant(ctx, userID, familyID)` | DELETE | `/console/useraccounts/{userId}/mcpoauth-grants/{familyId}` |
+| `ListInvitations(ctx, filter)` | GET | `/console/invitations` (`status`, `email` query params) |
+| `GetInvitation(ctx, invitationID)` | GET | `/console/invitations/{invitationId}` |
+| `CreateInvitation(ctx, req)` | POST | `/console/invitations` (201 response) |
+| `ResendInvitation(ctx, invitationID)` | POST | `/console/invitations/{invitationId}/resend` |
+| `RevokeInvitation(ctx, invitationID)` | DELETE | `/console/invitations/{invitationId}` |
 
 ---
 
-## DTO Mirror
+## DTO Types
 
-All types in `types.go` mirror auth-go's `internal/model` JSON tags **exactly**.
-Field name drift between this mirror and auth-go's actual response will cause
-silent zero-value decoding — the e2e tests under `tests/e2e/crud/access_*_test.go` are
-the primary guard against this.
+Canonical wire structs and enums in `types.go` are **type aliases** to `orcacommon/authapi`,
+which is also the source of `auth-go/internal/model` aliases. Because struct names and
+JSON tags are identical, wire compatibility holds on both sides without duplicating definitions.
+Renamed request types keep `Deprecated` alias names (`CreateUserRequest`, `UpdateCustomerRequest`, etc.).
 
-Key types: `SessionInfo`, `UserAccount`, `UserAccountWithMFA`, `UserCustomer`, `Customer`
-(carries `appHost`), `Workspace`, `WorkspaceUsersLastUpdated`, `Role`, `RoleMember`,
-`UserState`, request types (`CreateUserRequest`, etc.).
-
-The `Password` field (`json:"-"` in auth-go) is intentionally omitted from the mirror.
+`Customer`, `UserCustomer`, and `SearchUsersResponse` remain local response projections with the
+fields `authclient` consumers read. Extra JSON fields from auth-go are ignored on decode. `Password`
+and `LastPasswordResetJTI` carry `json:"-"` in `authapi.UserAccount` and never serialize.
 
 ---
 
@@ -86,8 +92,8 @@ The `Password` field (`json:"-"` in auth-go) is intentionally omitted from the m
 | File | Purpose |
 |------|---------|
 | `client.go` | `Client` struct, `New()`, `APIError`, typed methods, `do`/`postJSON`/`getJSON` helpers |
-| `types.go` | DTO mirror (21 types matching auth-go's `internal/model`) |
-| `client_test.go` | Unit tests against mock httptest server (40 tests: 20 methods × happy + error) |
+| `types.go` | Aliases to `authapi` canonical DTOs, deprecated request aliases, and local response projections |
+| `client_test.go` | HTTP tests against real httptest servers |
 
 ---
 
@@ -99,7 +105,7 @@ The `Password` field (`json:"-"` in auth-go) is intentionally omitted from the m
   (the devserver import in `cmd/localdev/local.go`).
 - Assume the `{"success":...}` wrapper — console endpoints return **bare JSON**.
   If auth-go ever switches console responses to the wrapper, this client must change.
-- Add auth-go as a runtime dependency — `authclient` imports only stdlib, `orcacommon/utils`, and `github.com/google/uuid`.
+- Add auth-go as a runtime dependency — `authclient` imports only stdlib, `orcacommon/authapi`, `orcacommon/utils`, and `github.com/google/uuid`.
 - Duplicate identity state in orcaagents — auth-go is the single source of truth;
   orcaagents' `service/db.Authorize` stays read-only.
 

@@ -1,32 +1,27 @@
 package authclient
 
-import (
-	"time"
-
-	"github.com/google/uuid"
-)
+import "github.com/visdomtech/orcacommon/authapi"
 
 // UserState represents the state of a user account or user-customer relationship.
-type UserState string
+type UserState = authapi.UserState
 
 const (
-	UserStateActive   UserState = "ACTIVE"
-	UserStateDisabled UserState = "DISABLED"
+	UserStateActive   = authapi.UserStateActive
+	UserStateDisabled = authapi.UserStateDisabled
 )
 
-// CustomerState represents the state of a customer (mirrors auth-go's CustomerState enum).
-// ONBOARDING is a customer-only state introduced for email-invitation and Google self-signup flows;
-// auth-go prevents session creation for ONBOARDING customers until they are promoted to ACTIVE.
-type CustomerState string
+// CustomerState represents the state of a customer (canonical in authapi).
+type CustomerState = authapi.CustomerState
 
 const (
-	CustomerStateActive        CustomerState = "ACTIVE"
-	CustomerStateDisabled      CustomerState = "DISABLED"
-	CustomerStateOnboarding    CustomerState = "ONBOARDING"
-	CustomerStatePendingReview CustomerState = "PENDING_REVIEW"
+	CustomerStateActive        = authapi.CustomerStateActive
+	CustomerStateDisabled      = authapi.CustomerStateDisabled
+	CustomerStateOnboarding    = authapi.CustomerStateOnboarding
+	CustomerStatePendingReview = authapi.CustomerStatePendingReview
 )
 
-// Customer maps to auth-go's customers table.
+// Customer is a response projection of auth-go's customers table carrying the
+// fields used by authclient consumers. Unknown extra JSON fields are ignored.
 type Customer struct {
 	CustomerID int64         `json:"customerId"`
 	Name       string        `json:"name"`
@@ -34,28 +29,14 @@ type Customer struct {
 	State      CustomerState `json:"state"`
 }
 
-// UserAccount maps to auth-go's user_accounts table.
-// The Password field (json:"-") is intentionally omitted from this mirror.
-type UserAccount struct {
-	UserAccountID         int64     `json:"userAccountId"`
-	Email                 string    `json:"email"`
-	GlobalID              uuid.UUID `json:"globalId"`
-	State                 UserState `json:"state"`
-	Firstname             *string   `json:"firstname,omitempty"`
-	Lastname              *string   `json:"lastname,omitempty"`
-	Created               time.Time `json:"created"`
-	Updated               time.Time `json:"updated"`
-	RequirePasswordChange bool      `json:"requirePasswordChange"`
-	ScimManaged           bool      `json:"scimManaged"`
-}
+// UserAccount is the canonical wire DTO from authapi (includes System).
+// Password and LastPasswordResetJTI carry json:"-" and never serialize.
+type UserAccount = authapi.UserAccount
 
 // UserAccountWithMFA extends UserAccount with MFA status.
-type UserAccountWithMFA struct {
-	UserAccount
-	MFATOTPEnabled bool `json:"mfaTotpEnabled"`
-}
+type UserAccountWithMFA = authapi.UserAccountWithMFA
 
-// UserCustomer maps to auth-go's user_customers join table.
+// UserCustomer is a response projection of auth-go's user_customers join rows.
 type UserCustomer struct {
 	UserAccountID int64        `json:"userAccountId"`
 	CustomerID    int64        `json:"customerId"`
@@ -64,108 +45,41 @@ type UserCustomer struct {
 	Customer      *Customer    `json:"customer,omitempty"`
 }
 
-// Role maps to auth-go's roles table.
-type Role struct {
-	RoleID      int64  `json:"roleId"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Builtin     bool   `json:"builtin"`
-}
+// Role is the canonical wire DTO from authapi (includes WorkspaceID).
+type Role = authapi.Role
 
 // RoleMember maps to auth-go's role_members table.
-type RoleMember struct {
-	RoleMemberID  int64  `json:"roleMemberId"`
-	RoleID        int64  `json:"roleId"`
-	RoleName      string `json:"roleName"`
-	UserAccountID int64  `json:"userAccountId"`
-	WorkspaceID   int64  `json:"workspaceId"`
-	Email         string `json:"email,omitempty"`
-}
-
-// --- Request types ---
-
-// UpdateCustomerRequest is the body for PATCH /console/customers/{customerId}.
-// Mirrors auth-go's model.CustomerUpdateRequest JSON tags exactly.
-type UpdateCustomerRequest struct {
-	Name    *string        `json:"name,omitempty"`
-	State   *CustomerState `json:"state,omitempty"`
-	AppHost *string        `json:"appHost,omitempty"`
-}
-
-// CreateUserRequest is the body for POST /console/useraccounts/create.
-type CreateUserRequest struct {
-	Email       string  `json:"email"`
-	Password    string  `json:"password"`
-	Firstname   *string `json:"firstname,omitempty"`
-	Lastname    *string `json:"lastname,omitempty"`
-	CustomerID  int64   `json:"customerId,omitempty"`
-	WorkspaceID int64   `json:"workspaceId,omitempty"`
-}
-
-// UpdateUserRequest is the body for POST /console/useraccounts/update.
-type UpdateUserRequest struct {
-	GlobalID    uuid.UUID `json:"globalId"`
-	Email       *string   `json:"email,omitempty"`
-	Firstname   *string   `json:"firstname,omitempty"`
-	Lastname    *string   `json:"lastname,omitempty"`
-	State       *string   `json:"state,omitempty"`
-	ScimManaged *bool     `json:"scimManaged,omitempty"`
-}
-
-// SetPasswordRequest is the body for POST /console/useraccounts/setpassword.
-type SetPasswordRequest struct {
-	GlobalID uuid.UUID `json:"globalId"`
-	Password string    `json:"password"`
-}
+type RoleMember = authapi.RoleMember
 
 // AddRoleRequest is the body for POST /console/workspaces/{ws}/users/{u}/roles.
-type AddRoleRequest struct {
-	RoleID int64 `json:"roleId"`
-}
+type AddRoleRequest = authapi.AddRoleRequest
 
-// CreateRoleRequest is the body for POST /console/roles.
-type CreateRoleRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	WorkspaceID int64  `json:"workspaceId,omitempty"`
-}
-
-// LoginAsRequest is the body for POST /console/useraccounts/{userId}/loginas.
-type LoginAsRequest struct {
-	AssumedBy  string `json:"assumedBy"`
-	CustomerID *int64 `json:"customerId,omitempty"`
-}
+// Canonical request aliases for SDK callers (single-sourced in authapi).
+type (
+	// Deprecated: use authapi.CustomerUpdateRequest.
+	UpdateCustomerRequest = authapi.CustomerUpdateRequest
+	// Deprecated: use authapi.CreateAccountRequest.
+	CreateUserRequest = authapi.CreateAccountRequest
+	// Deprecated: use authapi.UpdateAccountInfoRequest.
+	UpdateUserRequest = authapi.UpdateAccountInfoRequest
+	// Deprecated: use authapi.UpdatePasswordRequest.
+	SetPasswordRequest = authapi.UpdatePasswordRequest
+	// Deprecated: use authapi.CreateRoleRequest.
+	CreateRoleRequest = authapi.CreateRoleRequest
+	// Deprecated: use authapi.ConsoleLoginAsRequest.
+	LoginAsRequest = authapi.ConsoleLoginAsRequest
+	// Deprecated: use authapi.SearchAccountsRequest (adds IncludeSystem).
+	SearchUsersRequest = authapi.SearchAccountsRequest
+)
 
 // LoginAsResponse is the response from the login-as endpoint.
-type LoginAsResponse struct {
-	AppRedirectURL string `json:"appRedirectUrl"`
-}
+type LoginAsResponse = authapi.LoginAsResponse
 
 // SessionInfo is a read-only DTO returned by auth-go's session listing endpoints.
-// It is produced by joining sessions with user_accounts, customers, and shards.
-type SessionInfo struct {
-	SessionID     uuid.UUID  `json:"sessionId"`
-	UserAccountID int64      `json:"userAccountId"`
-	ClientOrigin  string     `json:"clientOrigin"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	DestroyedAt   *time.Time `json:"destroyedAt,omitempty"`
-	Email         string     `json:"email"`
-	Customer      string     `json:"customer"`
-	AppID         string     `json:"appId"`
-}
-
-// SearchUsersRequest is the body for POST /console/useraccounts/search.
-type SearchUsersRequest struct {
-	Filters []SearchFilter `json:"filters"`
-	Size    int            `json:"size,omitempty"`
-	PageKey string         `json:"pageKey,omitempty"`
-}
+type SessionInfo = authapi.SessionInfo
 
 // SearchFilter defines a single filter for the search endpoint.
-type SearchFilter struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
+type SearchFilter = authapi.SearchFilter
 
 // SearchUsersResponse mirrors the paginated list response shape.
 type SearchUsersResponse struct {
@@ -174,21 +88,11 @@ type SearchUsersResponse struct {
 }
 
 // Workspace maps to auth-go's workspaces table.
-type Workspace struct {
-	WorkspaceID int64     `json:"workspaceId"`
-	CustomerID  int64     `json:"customerId"`
-	Name        string    `json:"name"`
-	Enabled     bool      `json:"enabled"`
-	Created     time.Time `json:"created"`
-	Updated     time.Time `json:"updated"`
-}
+type Workspace = authapi.Workspace
 
 // WorkspaceUsersLastUpdated is the response DTO from auth-go's
 // GET /console/workspaces/users-last-updated endpoint.
-type WorkspaceUsersLastUpdated struct {
-	WorkspaceID string    `json:"workspaceId"`
-	LastUpdated time.Time `json:"lastUpdated"`
-}
+type WorkspaceUsersLastUpdated = authapi.WorkspaceUsersLastUpdated
 
 // APIKeyInfo maps to auth-go's api_keys table (console representation).
 type APIKeyInfo struct {

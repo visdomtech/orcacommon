@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/visdomtech/orcacommon/authapi"
 )
 
 // mockAuthServer creates a test server mimicking auth-go's /console/* endpoints.
@@ -703,6 +704,110 @@ func TestUpdateCustomer_Error(t *testing.T) {
 	_, err := c.UpdateCustomer(context.Background(), 1, UpdateCustomerRequest{State: &state})
 	if err == nil {
 		t.Fatal("expected error, got nil")
+	}
+}
+
+func TestListUsersWithSystem(t *testing.T) {
+	var gotInclude, gotWS string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotInclude = r.URL.Query().Get("includeSystem")
+		gotWS = r.URL.Query().Get("workspaceId")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"userAccountId":1,"customerId":2,"state":"ACTIVE","userAccount":{"userAccountId":1,"system":true}}]`))
+	}))
+	defer srv.Close()
+
+	wsID := int64(2)
+	users, err := mustNew(t, srv.URL).ListUsersWithSystem(context.Background(), &wsID, true)
+	if err != nil {
+		t.Fatalf("ListUsersWithSystem: %v", err)
+	}
+	if gotInclude != "true" || gotWS != "2" {
+		t.Fatalf("query includeSystem=%q workspaceId=%q, want true and 2", gotInclude, gotWS)
+	}
+	if len(users) != 1 || users[0].UserAccount == nil || !users[0].UserAccount.System {
+		t.Fatalf("unexpected users: %+v", users)
+	}
+}
+
+func TestUserMCPOAuthGrants(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/console/useraccounts/5/mcpoauth-grants":
+			_, _ = w.Write([]byte(`[{"familyId":"fam/1","clientId":"c1","clientName":"cli","revoked":false,"active":true}]`))
+		case r.Method == http.MethodDelete && r.URL.EscapedPath() == "/console/useraccounts/5/mcpoauth-grants/fam%2F1":
+			_, _ = w.Write([]byte(`{"familyId":"fam/1","revoked":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	defer srv.Close()
+	c := mustNew(t, srv.URL)
+
+	grants, err := c.ListUserMCPOAuthGrants(context.Background(), 5)
+	if err != nil || len(grants) != 1 || grants[0].FamilyID != "fam/1" {
+		t.Fatalf("ListUserMCPOAuthGrants = %+v, %v", grants, err)
+	}
+	res, err := c.RevokeUserMCPOAuthGrant(context.Background(), 5, "fam/1")
+	if err != nil || !res.Revoked || res.FamilyID != "fam/1" {
+		t.Fatalf("RevokeUserMCPOAuthGrant = %+v, %v", res, err)
+	}
+}
+
+func TestInvitations(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/console/invitations":
+			if r.URL.Query().Get("status") != "PENDING" || r.URL.Query().Get("email") != "a@b.com" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid status filter"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"invitationId":7,"email":"a@b.com","status":"PENDING","source":"CONSOLE"}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/console/invitations":
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["email"] != "a@b.com" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"invitation":{"invitationId":7,"email":"a@b.com","status":"PENDING"},"emailSent":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/console/invitations/7":
+			_, _ = w.Write([]byte(`{"invitationId":7,"email":"a@b.com","status":"PENDING"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/console/invitations/7/resend":
+			_, _ = w.Write([]byte(`{"invitation":{"invitationId":7,"email":"a@b.com","status":"PENDING"},"emailSent":true}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/console/invitations/7":
+			_, _ = w.Write([]byte(`{"invitationId":7,"email":"a@b.com","status":"REVOKED"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := mustNew(t, srv.URL)
+	ctx := context.Background()
+
+	list, err := c.ListInvitations(ctx, InvitationListFilter{Status: authapi.InvitationStatusPending, Email: "a@b.com"})
+	if err != nil || len(list) != 1 || list[0].InvitationID != 7 {
+		t.Fatalf("ListInvitations = %+v, %v", list, err)
+	}
+	created, err := c.CreateInvitation(ctx, authapi.InvitationCreateRequest{Email: "a@b.com"})
+	if err != nil || !created.EmailSent || created.Invitation == nil || created.Invitation.InvitationID != 7 {
+		t.Fatalf("CreateInvitation = %+v, %v", created, err)
+	}
+	got, err := c.GetInvitation(ctx, 7)
+	if err != nil || got.Email != "a@b.com" {
+		t.Fatalf("GetInvitation = %+v, %v", got, err)
+	}
+	resent, err := c.ResendInvitation(ctx, 7)
+	if err != nil || !resent.EmailSent {
+		t.Fatalf("ResendInvitation = %+v, %v", resent, err)
+	}
+	revoked, err := c.RevokeInvitation(ctx, 7)
+	if err != nil || revoked.Status != authapi.InvitationStatusRevoked {
+		t.Fatalf("RevokeInvitation = %+v, %v", revoked, err)
 	}
 }
 

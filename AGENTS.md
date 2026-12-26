@@ -12,7 +12,8 @@ Shared Go library for Visdom/Orca services. It provides layered JSON configurati
 ```
 orcacommon/
 ├── appconfig/          Layered JSON configuration, substitution, ENV/GCP resolution, environment normalization
-├── authclient/         Typed HTTP client for auth-go /console/* and OAuth2 vault APIs (own DTO mirror)
+├── authapi/            Canonical auth-go console wire DTOs and enums (shared by auth-go and SDKs)
+├── authclient/         Typed HTTP client for auth-go /console/* and OAuth2 vault APIs (authapi wire DTOs)
 ├── authn/              JWT claim constants, claims type/context helpers, unverified decode, RFC 9728 helpers
 ├── configstoreclient/  Stdlib Go SDK for the config store HTTP API and SSE event stream
 ├── email/              Mailgun transactional email sender
@@ -29,7 +30,7 @@ orcacommon/
 
 Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres` has no package-level shutdown side effect: applications own signal handling and drain ordering, then close pools explicitly with `postgres.ClosePools` or `postgres.ClosePoolWithKey`.
 
-> **Internal dependencies:** `postgres/` imports `appconfig/` (`DBConfigFromReader`) and `utils/` (embedded-PG probes, `GetFreePort`). `email/` imports `appconfig/` (`MailgunConfigFromReader`). `configstoreclient/`, `authclient/`, and `litespaserver/` import `utils/` (`ValidateBaseURL`, `ReadBounded`, `DrainAndClose`). `authclient/` imports `github.com/google/uuid`; `humax/` imports `github.com/danielgtaylor/huma/v2` and `github.com/gorilla/mux`; `authn/` imports stdlib only. `httpserver/` and `slack/` import `utils/` only (stdlib-first). `ratelimit/` imports `golang.org/x/time/rate` and stdlib. `litespaserver/refresh.go` adds no external deps. `litespaserver/` also imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. No cycles.
+> **Internal dependencies:** `postgres/` imports `appconfig/` (`DBConfigFromReader`) and `utils/` (embedded-PG probes, `GetFreePort`). `email/` imports `appconfig/` (`MailgunConfigFromReader`). `configstoreclient/`, `authclient/`, and `litespaserver/` import `utils/` (`ValidateBaseURL`, `ReadBounded`, `DrainAndClose`). `authapi/` imports stdlib and `github.com/google/uuid`. `authclient/` imports `authapi/`, `utils/`, and `github.com/google/uuid`; `humax/` imports `github.com/danielgtaylor/huma/v2` and `github.com/gorilla/mux`; `authn/` imports stdlib only. `httpserver/` and `slack/` import `utils/` only (stdlib-first). `ratelimit/` imports `golang.org/x/time/rate` and stdlib. `litespaserver/refresh.go` adds no external deps. `litespaserver/` also imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. No cycles.
 
 ---
 
@@ -68,8 +69,12 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * **Path**: `configstoreclient/`
 
 ### 9. [Auth Client](authclient/AGENTS.md)
-* **Responsibility**: Typed HTTP client for auth-go `/console/*` and OAuth2 vault endpoints with its own DTO mirror, bounded reads, and typed `APIError`. Moved from `orcaagents/service/authclient`.
+* **Responsibility**: Typed HTTP client for auth-go `/console/*` and OAuth2 vault endpoints with DTOs from `authapi/`, bounded reads, and typed `APIError`. Moved from `orcaagents/service/authclient`.
 * **Path**: `authclient/`
+
+### 9a. [Auth API DTOs](authapi/enums.go)
+* **Responsibility**: Canonical auth-go console wire structs and enums (`UserAccount`, `Role`, request DTOs, invitations, MCP OAuth grants). `auth-go` `internal/model` aliases them so JSON tags and OpenAPI schema names stay identical, and SDK clients import them without depending on `auth-go`.
+* **Path**: `authapi/`
 
 ### 10. [Authn](authn/doc.go)
 * **Responsibility**: Canonical JWT claim/cookie/role constants, `Claims` type with `AudienceStrings`, context helpers, `ParseUnverifiedClaims` (signature verification belongs to the LB/gateway), and RFC 9728 bearer challenges.

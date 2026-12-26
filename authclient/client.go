@@ -1,9 +1,3 @@
-// Package authclient provides a typed HTTP client for auth-go's /console/*
-// management routes and OAuth2 vault endpoints. It owns its own DTO mirror so
-// callers incur no runtime dependency on auth-go.
-//
-// Console endpoints return bare JSON (not the {"success":...} wrapper used
-// by /auth/*); errors return {"error":"..."}.
 package authclient
 
 import (

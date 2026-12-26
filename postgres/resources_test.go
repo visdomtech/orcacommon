@@ -148,7 +148,7 @@ func TestClosePoolWithKeyClosesTheCloudSQLDialer(t *testing.T) {
 
 // TestStopReleasesTheDirectoriesAnInstanceCreated covers the disk half of the
 // same symmetry: an auto-created data directory (~47 MB) and the runtime
-// directory that held its initdb password file go away with the server, a data
+// scratch directory go away with the server, a data
 // path the caller named stays, and neither is deleted while the postmaster could
 // still be running underneath it.
 func TestStopReleasesTheDirectoriesAnInstanceCreated(t *testing.T) {
@@ -200,15 +200,11 @@ func TestStopReleasesTheDirectoriesAnInstanceCreated(t *testing.T) {
 }
 
 // TestFailedEmbeddedStartReleasesWhatItCreated drives the real provisioning
-// failure branch: initdb gets as far as writing the password file into the
-// per-key runtime directory, then fails, and the residue — a plaintext password
-// file — must not stay behind in the shared cache.
+// failure branch: the caller-named data path cannot be created or written, and
+// the per-key runtime directory must not stay behind after the failure.
 func TestFailedEmbeddedStartReleasesWhatItCreated(t *testing.T) {
 	const key = "failed-embedded-start-key"
 
-	if _, err := os.Stat(filepath.Join(embeddedBinariesPath(), "bin", "pg_ctl")); err != nil {
-		t.Skip("the Postgres binaries are not extracted yet, so initdb cannot be reached")
-	}
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: an unwritable directory would still be writable")
 	}

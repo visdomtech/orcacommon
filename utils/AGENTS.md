@@ -28,8 +28,18 @@ Pure utility functions with no internal orchestration or state management. Each 
 ### Network Helpers (`network.go`)
 - `IsFromLocalhost(req)` — checks `RemoteAddr` against `127.0.0.1` / `::1`.
 - `WriteJSONResponse(w, status, v)` — sets `Content-Type` and writes JSON.
-- `RequestHost(req)` — returns `X-Forwarded-Host` or `req.Host`.
+- `RequestHost(req)` — returns `X-Forwarded-Host` or `req.Host`. Trusted verbatim: do not use it for security-sensitive redirect/reset links without an ingress that normalizes the header.
 - `GetFreePort()` — allocates an unused TCP port on `127.0.0.1` (small race window in high-contention).
+
+### HTTP, URL, and SSRF Safety (`http.go`)
+- `ValidateBaseURL(raw)` — validates absolute http(s) URL with host, no userinfo/query/fragment; normalizes scheme and trailing path slashes. Returns unprefixed errors for callers to wrap.
+- `ReadBounded(r, maxBytes)` — reads up to `maxBytes`, failing with `ErrResponseTooLarge` on overflow (never silently truncates).
+- `DrainAndClose(r)` — bounded 4 KiB drain + close for HTTP keep-alive reuse.
+- `IsPublicIP(addr)` — public unicast check blocking loopback, RFC1918, CGNAT, link-local/metadata, TEST-NETs, NAT64, discard, and documentation ranges.
+- `PublicOnlyDialContext(ctx, network, addr)` and `NewPublicOnlyHTTPClient(timeout)` — SSRF-safe dialer/client (no proxy, no redirects, dials vetted resolved IPs).
+
+### Client IP Resolution (`clientip.go`)
+`NewClientIPResolver(cidrs)` + `ClientIP(req)` resolve caller IPs from a trusted-proxy CIDR list via right-to-left `X-Forwarded-For` walk with IPv4-mapped IPv6 unwrapping. Forwarding headers are ignored from untrusted peers. `X-Real-IP` is consulted only when `X-Forwarded-For` is absent, preventing fallback to spoofed `X-Real-IP` on malformed XFF chains.
 
 ### Embedded Postgres Probes (`embedded_pg.go`, `embedded_pg_windows.go`)
 Unix-only (build constraint `!windows`). Windows has no-op stubs — all probes return zero values; `ReadPostmasterPort` additionally returns an error (`"not supported on windows"`).

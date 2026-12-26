@@ -3,22 +3,31 @@ package litespaserver
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/visdomtech/orcacommon/utils"
 )
+
+const (
+	cdnFetchTimeout        = 10 * time.Second
+	maxCDNResponseBodySize = 4 << 20 // 4 MiB
+)
+
+var defaultCDNHTTPClient = &http.Client{Timeout: cdnFetchTimeout}
 
 // fetcher retrieves the SPA index.html for a given version from the CDN.
 type fetcher struct {
 	client *http.Client
 }
 
-// newFetcher returns a fetcher using the provided HTTP client (or http.DefaultClient
-// when nil).
+// newFetcher returns a fetcher using the provided HTTP client (or a 10s-timeout
+// client when nil).
 func newFetcher(client *http.Client) *fetcher {
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultCDNHTTPClient
 	}
 	return &fetcher{client: client}
 }
@@ -47,9 +56,9 @@ func (f *fetcher) fetch(ctx context.Context, cdn, version string) (fetchedVersio
 		slog.WarnContext(ctx, "litespaserver: fetch index.html failed", "url", url, "err", err)
 		return fetchedVersion{}, false
 	}
-	defer resp.Body.Close()
+	defer utils.DrainAndClose(resp.Body)
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := utils.ReadBounded(resp.Body, maxCDNResponseBodySize)
 	if err != nil {
 		slog.WarnContext(ctx, "litespaserver: read index.html body failed", "url", url, "err", err)
 		return fetchedVersion{}, false

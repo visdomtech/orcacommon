@@ -3,6 +3,7 @@ package utils
 import (
 	"context"
 	"log/slog"
+	"os"
 )
 
 // SplitLevelHandler routes log records to stdout for levels below Error,
@@ -38,4 +39,15 @@ func (h *SplitLevelHandler) WithGroup(name string) slog.Handler {
 		StdHandler: h.StdHandler.WithGroup(name),
 		ErrHandler: h.ErrHandler.WithGroup(name),
 	}
+}
+
+// SetupDefaultJSONLogger installs the process-wide default slog logger using
+// SplitLevelHandler backed by JSON handlers on stdout and stderr at level.
+// Passing a *slog.LevelVar lets callers adjust the level at runtime.
+func SetupDefaultJSONLogger(level slog.Leveler) {
+	h := &SplitLevelHandler{
+		StdHandler: slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}),
+		ErrHandler: slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}),
+	}
+	slog.SetDefault(slog.New(h))
 }

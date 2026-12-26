@@ -3,12 +3,12 @@ package litespaserver
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"sync"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/visdomtech/orcacommon/utils"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -32,7 +32,7 @@ type staticRetriever struct {
 // glob (e.g. "/assets/*"), or a recursive glob (e.g. "/assets/**").
 func newStaticRetriever(client *http.Client, paths []string) *staticRetriever {
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultCDNHTTPClient
 	}
 	var patterns []string
 	for _, p := range paths {
@@ -83,9 +83,9 @@ func (s *staticRetriever) retrieve(ctx context.Context, cdn, version, path strin
 		if err != nil {
 			return "", err
 		}
-		defer resp.Body.Close()
+		defer utils.DrainAndClose(resp.Body)
 
-		raw, err := io.ReadAll(resp.Body)
+		raw, err := utils.ReadBounded(resp.Body, maxCDNResponseBodySize)
 		if err != nil {
 			return "", err
 		}

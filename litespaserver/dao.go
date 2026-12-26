@@ -43,14 +43,20 @@ var validFrontendName = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 // Otherwise it appends the trimmed name as a dot-separated suffix.
 // Panics if frontendName contains invalid characters or produces ambiguous keys.
 func versionKey(frontendName string) string {
+	return scopedSettingKey(settingVersionKey, frontendName)
+}
+
+// scopedSettingKey namespaces a litespa_settings row key by frontendName using
+// the same validation rules as versionKey.
+func scopedSettingKey(baseKey, frontendName string) string {
 	frontendName = strings.TrimSpace(frontendName)
 	if frontendName == "" {
-		return settingVersionKey
+		return baseKey
 	}
 	if !validFrontendName.MatchString(frontendName) || strings.Contains(frontendName, "..") || strings.HasPrefix(frontendName, ".") || strings.HasSuffix(frontendName, ".") {
 		panic(fmt.Sprintf("litespaserver: FrontendName %q is invalid (allowed: [a-zA-Z0-9_.-], no leading/trailing/consecutive dots)", frontendName))
 	}
-	return settingVersionKey + "." + frontendName
+	return baseKey + "." + frontendName
 }
 
 // getVersion returns the stored frontend version. It returns ("", nil) when no

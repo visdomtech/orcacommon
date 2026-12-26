@@ -61,3 +61,21 @@ func TestGenerateNonce(t *testing.T) {
 		t.Errorf("expected distinct nonces, both = %q", n1)
 	}
 }
+
+func TestCSPConfigNormalizeAndValidate(t *testing.T) {
+	n := (CSPConfig{}).Normalize()
+	if n.FontSrcs == nil || n.ScriptSrcs == nil || n.ConnectSrcs == nil || n.StyleSrcs == nil || n.ManifestSrcs == nil {
+		t.Fatal("Normalize must replace nil slices with empty slices")
+	}
+	if err := n.Validate(); err != nil {
+		t.Fatalf("empty slices should validate: %v", err)
+	}
+	for _, bad := range []string{"", "a;b", "a,b", "a b", "a\nb"} {
+		if err := (CSPConfig{ScriptSrcs: []string{bad}}).Validate(); err == nil {
+			t.Errorf("Validate(%q) expected error", bad)
+		}
+	}
+	if err := (CSPConfig{ScriptSrcs: []string{"'self'", "https://cdn.example.com"}}).Validate(); err != nil {
+		t.Errorf("valid sources rejected: %v", err)
+	}
+}

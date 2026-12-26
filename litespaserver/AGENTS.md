@@ -63,6 +63,10 @@ Builds the `Content-Security-Policy` header from `CSPConfig` allow-lists. Falls 
 
 `CSPConfig` also supports `Disable` (omit CSP header entirely) and `DisableAppendNonce` (omit the per-request nonce; the policy is built around it, so the header is omitted entirely).
 
+`CSPConfig.Normalize()` converts nil source slices to empty slices and `CSPConfig.Validate()` rejects empty sources or directive/header-breaking characters. `LoadCSPConfig(ctx, pool, frontendName)` and `SaveCSPConfig(ctx, pool, frontendName, cfg)` persist `CSPConfig` JSON in `litespa_settings` under `frontend.csp_config` (or `frontend.csp_config.<frontendName>` for non-empty names).
+
+CDN fetches (`fetcher.go`, `static.go`) default to a shared `http.Client` with a 10-second timeout when no client is injected, and cap response reads at 4 MiB via `utils.ReadBounded`.
+
 > **SPA build contract:** The frontend build must emit a `nonce="NONCE"` attribute on every inline `<style>` and `<script>` in the shell. The server replaces every occurrence per request, and the double-quoted form is load-bearing for anything that executes: a missing attribute, `nonce='NONCE'`, or `nonce=NONCE` leaves that element outside the policy, with no `'unsafe-inline'` to fall back on.
 
 ## Configuration

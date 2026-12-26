@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/visdomtech/orcacommon/appconfig"
 )
 
 // DBConfig holds the database connection parameters.
@@ -43,6 +45,23 @@ func (d DBConfig) ResolveURL() string {
 		"[query_parameters]", "",
 	)
 	return r.Replace(d.DatabaseURLTemplate)
+}
+
+// DBConfigFromReader populates a DBConfig from keys under prefix (for example
+// "db_config.host") using r. It records the first read error on r; callers must
+// check r.Err() after all materialization reads finish.
+func DBConfigFromReader(r *appconfig.Reader, prefix string) DBConfig {
+	return DBConfig{
+		Host:                    r.String(prefix + ".host"),
+		Port:                    r.Int(prefix + ".port"),
+		User:                    r.String(prefix + ".user"),
+		Password:                r.String(prefix + ".password"),
+		Name:                    r.String(prefix + ".name"),
+		CloudSQLInstance:        r.String(prefix + ".cloud_sql_instance"),
+		MigrationSchema:         r.String(prefix + ".migration_schema"),
+		DatabaseURLTemplate:     r.String(prefix + ".database_url_template"),
+		RebaselineLastMigration: r.String(prefix + ".rebaseline_last_migration"),
+	}
 }
 
 // IsEmbeddedPostgres reports whether dbURL starts with the "postgres:embedded:" prefix.

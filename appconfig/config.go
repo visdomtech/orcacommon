@@ -33,6 +33,12 @@ type Options struct {
 	// DisableGCPSecrets leaves GCP resolver references as raw strings and
 	// never creates a Secret Manager client.
 	DisableGCPSecrets bool
+
+	// GCPProjectIDPath optionally names a scalar config path (e.g.
+	// "gcp_project_id") used to populate GCPProjectID from the merged tree
+	// when GCPProjectID is empty and DisableGCPSecrets is false. Only plain
+	// literals and ENV references are accepted (never GCPSECRET references).
+	GCPProjectIDPath string
 }
 
 // Sentinel errors returned by Config lookups. Use errors.Is to classify them.
@@ -101,8 +107,46 @@ func Load(fsys fs.FS, opts Options) (*Config, error) {
 		gcpProjectID:      opts.GCPProjectID,
 		disableGCPSecrets: opts.DisableGCPSecrets,
 	}
+	if cfg.gcpProjectID == "" && opts.GCPProjectIDPath != "" && !opts.DisableGCPSecrets {
+		projectID, err := cfg.lookupProjectIDFromTree(opts.GCPProjectIDPath)
+		if err != nil {
+			return nil, err
+		}
+		if projectID != "" {
+			if err := validateGCPProjectID(projectID); err != nil {
+				return nil, err
+			}
+			cfg.gcpProjectID = projectID
+		}
+	}
 	cfg.secretClient = lazy.New(cfg.newSecretManagerClient)
 	return cfg, nil
+}
+
+// lookupProjectIDFromTree resolves path using non-GCP scalar resolution only so
+// resolving the project ID can never recurse into Secret Manager.
+func (c *Config) lookupProjectIDFromTree(path string) (string, error) {
+	value, err := c.value(path)
+	if err != nil {
+		return "", err
+	}
+	raw, err := scalarString(value, path)
+	if err != nil {
+		return "", err
+	}
+	ref := parseReference(raw)
+	switch ref.kind {
+	case resolverEnv:
+		resolved, err := resolveEnv(ref)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", path, err)
+		}
+		return resolved, nil
+	case resolverGCPSecret, resolverGCPSecretJSON:
+		return "", fmt.Errorf("appconfig: %s must use a literal or ENV value, not a GCP secret reference", path)
+	default:
+		return raw, nil
+	}
 }
 
 // loadFile reads, substitutes, and decodes one configuration source.

@@ -249,15 +249,16 @@ type OkResponse struct {
 // MethodNotAllowedHandler returns a CORS-aware 405 handler. OPTIONS requests
 // receive preflightStatus (default 200) after setCORS runs.
 func MethodNotAllowedHandler(setCORS func(http.ResponseWriter, *http.Request), preflightStatus int) http.HandlerFunc {
+	status := preflightStatus
+	if status <= 0 {
+		status = http.StatusOK
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if setCORS != nil {
 			setCORS(w, r)
 		}
 		if r.Method == http.MethodOptions {
-			if preflightStatus <= 0 {
-				preflightStatus = http.StatusOK
-			}
-			w.WriteHeader(preflightStatus)
+			w.WriteHeader(status)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -105,6 +105,22 @@ type ErrorLogOptions struct {
 	SensitiveHeaders []string // additional header names beyond DefaultSensitiveHeaders
 }
 
+// captureAndRestoreBody reads up to maxBytes from body (when non-nil) and returns
+// the captured bytes plus a ReadCloser that replays those bytes before the rest.
+func captureAndRestoreBody(body io.ReadCloser, maxBytes int64) ([]byte, io.ReadCloser) {
+	if body == nil {
+		return nil, nil
+	}
+	captured, _ := io.ReadAll(io.LimitReader(body, maxBytes))
+	return captured, struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.MultiReader(bytes.NewReader(captured), body),
+		Closer: body,
+	}
+}
+
 // ErrorResponseLogger logs 4xx/5xx HTTP exchanges with request headers, bounded
 // request/response bodies (JSON pretty-printed), sensitive header redaction,
 // and structured slog output. Success/redirect traffic pays minimal cost.
@@ -117,16 +133,7 @@ func ErrorResponseLogger(opts ErrorLogOptions) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			var reqBody []byte
-			if r.Body != nil {
-				reqBody, _ = io.ReadAll(io.LimitReader(r.Body, maxBody))
-				r.Body = struct {
-					io.Reader
-					io.Closer
-				}{
-					Reader: io.MultiReader(bytes.NewReader(reqBody), r.Body),
-					Closer: r.Body,
-				}
-			}
+			reqBody, r.Body = captureAndRestoreBody(r.Body, maxBody)
 
 			rClone := r.Clone(r.Context())
 			rClone.Header = SanitizeHeaders(rClone.Header, opts.SensitiveHeaders...)

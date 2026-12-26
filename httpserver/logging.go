@@ -3,7 +3,6 @@ package httpserver
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -66,9 +65,10 @@ var sensitiveBodyKeys = map[string]bool{
 	"apikey": true, "privatekey": true, "signingkey": true, "authorization": true,
 }
 
+var bodyKeyNormalizer = strings.NewReplacer("_", "", "-", "")
+
 func isSensitiveBodyKey(key string) bool {
-	norm := strings.ToLower(key)
-	norm = strings.NewReplacer("_", "", "-", "").Replace(norm)
+	norm := bodyKeyNormalizer.Replace(strings.ToLower(key))
 	return sensitiveBodyKeys[norm] || strings.HasSuffix(norm, "password") || strings.HasSuffix(norm, "secret")
 }
 
@@ -99,11 +99,6 @@ func redactSensitiveJSONBody(data []byte) []byte {
 	}
 	var v any
 	if err := json.Unmarshal(trimmed, &v); err != nil {
-		return data
-	}
-	switch v.(type) {
-	case map[string]any, []any:
-	default:
 		return data
 	}
 	redactJSONValue(v)
@@ -151,15 +146,8 @@ func (t *DebugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	debugEnabled := slog.Default().Enabled(req.Context(), slog.LevelDebug)
 
 	var reqBody []byte
-	if debugEnabled && req.Body != nil {
-		reqBody, _ = io.ReadAll(io.LimitReader(req.Body, maxDebugBody))
-		req.Body = struct {
-			io.Reader
-			io.Closer
-		}{
-			Reader: io.MultiReader(bytes.NewReader(reqBody), req.Body),
-			Closer: req.Body,
-		}
+	if debugEnabled {
+		reqBody, req.Body = captureAndRestoreBody(req.Body, maxDebugBody)
 	}
 
 	resp, err := t.base().RoundTrip(req)
@@ -189,15 +177,8 @@ func (t *DebugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	var respBody []byte
-	if debugEnabled && resp.Body != nil {
-		respBody, _ = io.ReadAll(io.LimitReader(resp.Body, maxDebugBody))
-		resp.Body = struct {
-			io.Reader
-			io.Closer
-		}{
-			Reader: io.MultiReader(bytes.NewReader(respBody), resp.Body),
-			Closer: resp.Body,
-		}
+	if debugEnabled {
+		respBody, resp.Body = captureAndRestoreBody(resp.Body, maxDebugBody)
 	}
 
 	rawReq, _ := httputil.DumpRequest(RedactRequestHeaders(req), false)

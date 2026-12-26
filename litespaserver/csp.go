@@ -1,8 +1,16 @@
 package litespaserver
 
 import (
+	"context"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Default CSP source constants — used as fallbacks when CSPConfig fields are
@@ -103,6 +111,100 @@ func orDefault(v, def []string) []string {
 }
 
 const nonceAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+// settingCSPConfigKey is the default litespa_settings row key for CSP settings.
+const settingCSPConfigKey = "frontend.csp_config"
+
+// cspConfigKey returns the litespa_settings row key for stored CSP settings.
+func cspConfigKey(frontendName string) string {
+	return scopedSettingKey(settingCSPConfigKey, frontendName)
+}
+
+// Normalize replaces nil source slices with empty slices so JSON marshalling
+// emits [] instead of null for each directive.
+func (c CSPConfig) Normalize() CSPConfig {
+	if c.FontSrcs == nil {
+		c.FontSrcs = []string{}
+	}
+	if c.ScriptSrcs == nil {
+		c.ScriptSrcs = []string{}
+	}
+	if c.ConnectSrcs == nil {
+		c.ConnectSrcs = []string{}
+	}
+	if c.StyleSrcs == nil {
+		c.StyleSrcs = []string{}
+	}
+	if c.ManifestSrcs == nil {
+		c.ManifestSrcs = []string{}
+	}
+	return c
+}
+
+// Validate checks that CSP source values do not contain characters that could
+// break out of a directive (semicolon, comma, whitespace, control separators)
+// or be empty. Spaces are rejected because sources are space-joined.
+func (c CSPConfig) Validate() error {
+	for _, srcs := range [][]string{c.FontSrcs, c.ScriptSrcs, c.ConnectSrcs, c.StyleSrcs, c.ManifestSrcs} {
+		for _, src := range srcs {
+			if src == "" {
+				return fmt.Errorf("empty CSP source value")
+			}
+			if strings.ContainsAny(src, ";, \t\n\r\f\v") {
+				return fmt.Errorf("invalid CSP source value: %q", src)
+			}
+		}
+	}
+	return nil
+}
+
+// LoadCSPConfig reads stored CSP settings for frontendName from litespa_settings.
+// It returns normalized defaults when pool is nil, no row exists, or the row
+// cannot be read or decoded. Non-empty frontendName selects the key
+// "frontend.csp_config.<frontendName>"; empty selects "frontend.csp_config".
+func LoadCSPConfig(ctx context.Context, pool *pgxpool.Pool, frontendName string) CSPConfig {
+	fallback := (CSPConfig{}).Normalize()
+	if pool == nil {
+		return fallback
+	}
+	key := cspConfigKey(frontendName)
+	var raw string
+	err := pool.QueryRow(ctx, `SELECT value FROM litespa_settings WHERE id = $1`, key).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fallback
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "litespaserver: load CSP config from DB failed", "key", key, "err", err)
+		return fallback
+	}
+	var cfg CSPConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		slog.ErrorContext(ctx, "litespaserver: stored CSP config JSON is corrupt", "key", key, "err", err)
+		return fallback
+	}
+	return cfg.Normalize()
+}
+
+// SaveCSPConfig persists normalized CSP settings for frontendName into
+// litespa_settings. Callers should Validate before saving if user-supplied.
+func SaveCSPConfig(ctx context.Context, pool *pgxpool.Pool, frontendName string, cfg CSPConfig) error {
+	key := cspConfigKey(frontendName)
+	raw, err := json.Marshal(cfg.Normalize())
+	if err != nil {
+		return fmt.Errorf("SaveCSPConfig(%q): marshal: %w", key, err)
+	}
+	_, err = pool.Exec(ctx,
+		`INSERT INTO litespa_settings(id, value, updated_on)
+		 VALUES ($1, $2, CURRENT_TIMESTAMP)
+		 ON CONFLICT (id)
+		 DO UPDATE SET value = EXCLUDED.value, updated_on = CURRENT_TIMESTAMP`,
+		key, string(raw),
+	)
+	if err != nil {
+		return fmt.Errorf("SaveCSPConfig(%q): %w", key, err)
+	}
+	return nil
+}
 
 // generateNonce returns a random alphanumeric string of length n. It uses
 // crypto/rand and returns an error if entropy is unavailable — callers must

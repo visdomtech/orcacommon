@@ -52,6 +52,8 @@ Database connection parameters populated by the consuming service, typically
 from its appconfig layer. The library does not read environment variables.
 `ResolveURL()` expands a URL template with credential placeholders.
 `IsEmbeddedPostgres()` and `IsTestContainer()` detect special connection modes.
+`DBConfigFromReader(r, prefix)` materializes `DBConfig` from an `appconfig.Reader` (caller checks `r.Err()`).
+`errors.go` provides `SQLState*` constants, `IsSQLState`, `Is*Violation`, `IsRetryableTxError`, `ConstraintName` (all `errors.As`-based so wrapped `*pgconn.PgError` values are handled), and the pool/tx-agnostic `Querier` and `TxQuerier` interfaces.
 Implements `slog.LogValuer` (password redacted).
 
 ### `OpenPool` / `OpenPoolWithKey` (`pool.go`)

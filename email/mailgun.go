@@ -1,5 +1,5 @@
 // Package email provides a Mailgun-backed email sender for transactional email
-// delivery. It is intentionally dependency-free beyond the Go standard library.
+// delivery. MailgunConfigFromReader materializes its config from appconfig.
 package email
 
 import (

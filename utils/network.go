@@ -25,6 +25,10 @@ func WriteJSONResponse(w http.ResponseWriter, status int, v any) error {
 	return json.NewEncoder(w).Encode(v)
 }
 
+// RequestHost returns X-Forwarded-Host when present and otherwise req.Host.
+// The header is trusted verbatim: callers must not use RequestHost to build
+// security-sensitive links (password resets, redirects) unless an ingress
+// normalizes or strips client-supplied X-Forwarded-Host headers.
 func RequestHost(req *http.Request) string {
 	forwardedHost := req.Header.Get("X-Forwarded-Host")
 	if forwardedHost != "" {

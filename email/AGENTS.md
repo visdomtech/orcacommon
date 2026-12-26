@@ -1,6 +1,6 @@
 # Email Package
 
-Shared Mailgun-backed email sender for transactional email delivery. Zero external dependencies beyond the Go standard library.
+Shared Mailgun-backed email sender for transactional email delivery. Uses stdlib `net/http` plus `orcacommon/appconfig` for `MailgunConfigFromReader`.
 
 ## Components
 
@@ -45,7 +45,7 @@ The consuming service supplies the following configuration values (conventionall
 - `MAILGUN_PASSWORD` — Mailgun API key
 - `MAILGUN_FROM` — Default sender email address (falls back to per-message `EmailMessage.From` if unset)
 
-> **Note:** `MailgunConfig` has no config struct tags. The consuming service maps these keys itself; this library does not read environment variables.
+> **Note:** `MailgunConfig` has no config struct tags. `MailgunConfigFromReader(r, prefix)` reads `<prefix>.endpoint`, `.user`, `.password`, `.from` from an `appconfig.Reader` and preserves first-error semantics (callers check `r.Err()`). This library never reads environment variables directly.
 
 ### `From` address resolution order
 

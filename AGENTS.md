@@ -11,18 +11,19 @@ Shared Go library for Visdom/Orca services. It provides layered JSON configurati
 
 ```
 orcacommon/
-├── appconfig/          Layered JSON configuration, substitution, ENV and Secret Manager resolvers
+├── appconfig/          Layered JSON configuration, substitution, ENV/GCP resolution, environment normalization
+├── configstoreclient/  Stdlib Go SDK for the config store HTTP API and SSE event stream
 ├── email/              Mailgun transactional email sender
 ├── ephemeralauth/      Short-lived JWT gating for public API endpoints
 ├── lazy/              Generic thread-safe lazy initializer (singleflight + atomic.Pointer)
-├── litespaserver/      CDN-hosted SPA server with CSP nonce injection
-├── postgres/           PostgreSQL pool, migrations (Atlas), Cloud SQL, embedded PG
-└── utils/              Struct↔map conversion, network helpers, embedded PG probes, slog handler
+├── litespaserver/      CDN-hosted SPA server with CSP nonce injection and CSP DB persistence
+├── postgres/           PostgreSQL pool, migrations (Atlas), SQLSTATE/Querier helpers, Cloud SQL, embedded PG
+└── utils/              Conversion, HTTP/URL/SSRF safety, client IP resolution, slog helpers, embedded PG probes
 ```
 
 Most packages are stateless libraries for downstream services. `appconfig` owns a `Config` lifecycle and must be closed. `postgres` has no package-level shutdown side effect: applications own signal handling and drain ordering, then close pools explicitly with `postgres.ClosePools` or `postgres.ClosePoolWithKey`.
 
-> **Internal dependencies:** `postgres/` imports `utils/` for embedded-PG probes and `GetFreePort`. `litespaserver/` imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. All other packages are independent.
+> **Internal dependencies:** `postgres/` imports `appconfig/` (`DBConfigFromReader`) and `utils/` (embedded-PG probes, `GetFreePort`). `email/` imports `appconfig/` (`MailgunConfigFromReader`). `configstoreclient/` and `litespaserver/` import `utils/` (`ValidateBaseURL`, `ReadBounded`, `DrainAndClose`). `litespaserver/` also imports `ephemeralauth/` when `PublicAuth` config is set. `appconfig/` imports `lazy/` for Secret Manager client startup. No cycles.
 
 ---
 
@@ -56,6 +57,10 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * **Responsibility**: Struct↔map conversion (JSON and reflection-based), network helpers (localhost detection, free port allocation, JSON response writer), embedded Postgres process probes (PID file, port liveness), and a split-level `slog.Handler`.
 * **Path**: `utils/`
 
+### 8. [Config Store Client](configstoreclient/doc.go)
+* **Responsibility**: Stdlib-only typed HTTP and SSE client for the auth-go config store API (`/configstore/v1`). Moved from `auth-go/configstoreclient`, which keeps a deprecated alias shim for one release cycle.
+* **Path**: `configstoreclient/`
+
 ---
 
 ## Core Development & Operation Rules
@@ -76,7 +81,7 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 ### 2. Dependency Discipline
 * Keep the dependency tree lean. New external dependencies must be justified.
 * Prefer `pgx/v5` over `lib/pq` for all PostgreSQL operations.
-* The `email` package has zero external dependencies beyond the Go standard library.
+* The `email` package uses only stdlib `net/http` plus `orcacommon/appconfig` for `MailgunConfigFromReader`.
 
 ### 3. Configuration Convention
 * Consuming services populate configuration structs, typically from their `appconfig` tree.
@@ -91,7 +96,7 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 ### 5. Logging Conventions
 * Use `slog` with structured key-value pairs (never `fmt.Print` / `log.Print`).
 * Log only lifecycle events (pool open/close, migration applied, signal received) at Info. Use Debug for diagnostics, Error for unrecoverable failures.
-* Use `utils.SplitLevelHandler` as the root slog handler in consuming services — it routes Info/Debug/Warn to stdout and Error+ to stderr, enabling cloud log routers to separate streams.
+* Use `utils.SplitLevelHandler` as the root slog handler in consuming services — it routes Info/Debug/Warn to stdout and Error+ to stderr, enabling cloud log routers to separate streams. `utils.SetupDefaultJSONLogger(level)` installs the standard JSON `SplitLevelHandler` default logger and accepts `slog.Level` or `*slog.LevelVar`.
 
 ### 6. Migration Safety
 * Atlas migrations use a PostgreSQL advisory lock (`773492011`) to serialise across replicas.

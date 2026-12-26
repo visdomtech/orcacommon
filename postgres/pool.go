@@ -356,13 +356,13 @@ func ClosePools(ctx context.Context) error {
 // replacement, and Connect() error-cleanup to ensure Postgres never blocks
 // cleanup indefinitely.
 //
-// Library-started instances (server != nil) close through server.Close() first
-// so the supervisor stops Postgres and releases the data-dir lock and binary
-// cache lease before directory cleanup. Reused instances send fast shutdown
-// (SIGINT) via signalPostgresFastShutdown (which verifies the process is
-// Postgres). In both cases the process then gets stopTimeout to exit; if it
-// survives, SIGKILL is sent. After a confirmed stop, owned directories
-// (runtime path, auto-created data path) are removed.
+// Library-started instances (server != nil) close through server.Close() first.
+// Close stops Postgres through the supervisor and releases the data-dir lock
+// and binary cache lease. Reused instances get SIGINT through
+// signalPostgresFastShutdown, which verifies the process is Postgres. The
+// process then gets stopTimeout to exit. If it survives, the function sends
+// SIGKILL. After a confirmed stop, the function removes owned directories
+// (runtime path and auto-created data path).
 func stopWithForceKill(key string, inst embeddedInstance) {
 	start := time.Now()
 	slog.Info("stopping embedded Postgres", "key", key)
@@ -598,10 +598,10 @@ func stopEmbeddedAfterFailure(key string, fallback embeddedInstance) {
 	stopWithForceKill(key, inst)
 }
 
-// noticeLegacyBinaries reports a reused postmaster that still runs from the pre-fix
-// per-key runtime directory, where the next provisioning pass used to wipe its
-// libraries. Such an instance works, but only a restart moves it to the immutable
-// binaries directory, so the developer is told instead of guessed at.
+// noticeLegacyBinaries reports a reused postmaster that still runs from the
+// legacy per-key runtime directory. Older v1 builds wiped that directory on
+// start and removed its libraries. Only a restart moves such an instance to
+// the v2 shared binaries cache, so Connect logs this at Info.
 func noticeLegacyBinaries(key string, pid int, dataPath string) {
 	if pid <= 0 {
 		return
@@ -622,7 +622,7 @@ func noticeLegacyBinaries(key string, pid int, dataPath string) {
 		return
 	}
 
-	slog.Info("reused embedded Postgres still runs from the pre-fix runtime directory; restart it to use the shared binaries cache",
+	slog.Info("reused embedded Postgres still runs from the legacy runtime directory. Restart it to use the shared binaries cache",
 		"key", key, "pid", pid, "dataPath", dataPath, "executable", exe)
 }
 
@@ -630,7 +630,8 @@ func noticeLegacyBinaries(key string, pid int, dataPath string) {
 // WorkDir) at a persistent file under the data path. v2's Logger writer receives
 // only a redacted tail at close, so linking the path lets the supervisor write
 // live server output directly to logFilePath without an open handle in Go. It
-// runs in BeforeStart, after v2 checks whether the data directory is empty.
+// runs in BeforeStart, after v2 checks whether the data directory is empty. It
+// uses an absolute target because callers can pass a relative data path.
 func redirectServerLog(logFilePath string) embeddedpostgres.Hook {
 	return func(_ context.Context, info embeddedpostgres.InstanceInfo) (func(context.Context) error, error) {
 		absLogPath, err := filepath.Abs(logFilePath)
@@ -678,7 +679,7 @@ func processExecutable(pid int) string {
 //
 // If dbURL starts with "postgres:embedded:", it spins up an embedded Postgres instance automatically.
 // Query parameters after the prefix are parsed as options (e.g. "?datapath=/tmp/pgdata" sets the
-// Postgres data directory via Config.DataPath). Unrecognized parameters are ignored.
+// Postgres data directory via Storage.DataDir). Unrecognized parameters are ignored.
 // If no datapath is specified, a temporary directory is created and cleaned up on failure.
 //
 // Reused embedded Postgres instances (detected via an existing postmaster.pid at
@@ -749,7 +750,7 @@ func Connect(ctx context.Context, dbURL string, key string) (*pgxpool.Pool, erro
 		if running, existingPort := utils.ReuseEmbeddedPG(effectiveDataPath); running {
 			slog.Info("reusing existing embedded Postgres", "key", key, "dataPath", effectiveDataPath, "port", existingPort)
 			// When reusing an existing data directory, the target database may not
-			// exist (embedded-postgres only creates it during initial initdb).
+			// exist (v2 creates a non-default database only on a fresh data directory).
 			if err := ensureDatabaseExists("127.0.0.1", existingPort, opts.dbUser, opts.dbPassword, opts.dbName); err != nil {
 				return nil, fmt.Errorf("ensure database %q exists: %w", opts.dbName, err)
 			}
@@ -986,7 +987,7 @@ type embeddedOptions struct {
 // ensureDatabaseExists connects to the default "postgres" system database and
 // creates targetDB if it does not already exist. This is necessary when reusing
 // an existing embedded-postgres data directory, since the library only runs
-// createdb during initial initdb.
+// creates a non-default database only on a fresh data directory.
 //
 // Note: PostgreSQL does not allow parameterized database names in DDL, so we
 // use quoteIdent to safely escape the identifier.
@@ -1028,7 +1029,7 @@ func dsnQuote(v string) string {
 //
 // Supported parameters:
 //
-//	datapath — Postgres data directory (maps to Config.DataPath)
+//	datapath — Postgres data directory (maps to Storage.DataDir)
 func parseEmbeddedOptions(dbURL string) embeddedOptions {
 	const prefix = "postgres:embedded:"
 	i := strings.Index(dbURL, prefix)

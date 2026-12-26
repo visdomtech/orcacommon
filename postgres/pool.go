@@ -633,7 +633,11 @@ func noticeLegacyBinaries(key string, pid int, dataPath string) {
 // runs in BeforeStart, after v2 checks whether the data directory is empty.
 func redirectServerLog(logFilePath string) embeddedpostgres.Hook {
 	return func(_ context.Context, info embeddedpostgres.InstanceInfo) (func(context.Context) error, error) {
-		f, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		absLogPath, err := filepath.Abs(logFilePath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve server log path: %w", err)
+		}
+		f, err := os.OpenFile(absLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("open persistent server log: %w", err)
 		}
@@ -644,7 +648,7 @@ func redirectServerLog(logFilePath string) embeddedpostgres.Hook {
 		if err := os.Remove(src); err != nil {
 			return nil, fmt.Errorf("remove session log placeholder: %w", err)
 		}
-		if err := os.Symlink(logFilePath, src); err != nil {
+		if err := os.Symlink(absLogPath, src); err != nil {
 			return nil, fmt.Errorf("link session log to persistent path: %w", err)
 		}
 		return nil, nil

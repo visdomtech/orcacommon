@@ -57,7 +57,7 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * **Path**: `litespaserver/`
 
 ### 6. [PostgreSQL Utilities](postgres/AGENTS.md)
-* **Responsibility**: Connection pool management (`pgxpool`), Atlas-based migration runner with advisory locking and baseline support, Cloud SQL connector, embedded Postgres provisioning (`fergusstrange/embedded-postgres`), and TestContainer support.
+* **Responsibility**: Connection pool management (`pgxpool`), Atlas-based migration runner with advisory locking and baseline support, Cloud SQL connector, embedded Postgres provisioning (`fergusstrange/embedded-postgres/v2`), and TestContainer support.
 * **Path**: `postgres/`
 
 ### 7. [Utility Functions](utils/AGENTS.md)

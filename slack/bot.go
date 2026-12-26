@@ -52,10 +52,24 @@ type APIResponse struct {
 	TS    string `json:"ts,omitempty"`
 }
 
+// HTTPStatusError reports a non-2xx HTTP response from Slack. Response holds the
+// decoded Slack envelope when the body contains valid Slack JSON (for example
+// {"ok":false,"error":"rate_limited"}), and is nil otherwise.
+type HTTPStatusError struct {
+	StatusCode int
+	Body       string // bounded body snippet (up to 512 bytes)
+	Response   *APIResponse
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("slack API returned %d: %s", e.StatusCode, e.Body)
+}
+
 // PostMessage posts a JSON payload (any struct/map containing channel, text,
 // blocks, etc.) to chat.postMessage using accessToken. Returns (*APIResponse, nil)
 // on a decoded 2xx Slack response (check resp.OK for Slack-level ok:false);
-// non-2xx HTTP responses return an error with a bounded body snippet.
+// non-2xx HTTP responses return *HTTPStatusError carrying a bounded snippet and
+// the decoded envelope when the body is valid Slack JSON.
 func (c *BotClient) PostMessage(ctx context.Context, accessToken string, payload any) (*APIResponse, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -84,7 +98,15 @@ func (c *BotClient) PostMessage(ctx context.Context, accessToken string, payload
 		if len(snippet) > maxErrorSnippet {
 			snippet = snippet[:maxErrorSnippet]
 		}
-		return nil, fmt.Errorf("slack API returned %d: %s", resp.StatusCode, string(snippet))
+		httpErr := &HTTPStatusError{
+			StatusCode: resp.StatusCode,
+			Body:       string(snippet),
+		}
+		var apiErr APIResponse
+		if err := json.Unmarshal(body, &apiErr); err == nil {
+			httpErr.Response = &apiErr
+		}
+		return nil, httpErr
 	}
 
 	var out APIResponse

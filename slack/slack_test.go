@@ -1,7 +1,11 @@
 package slack
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -55,5 +59,46 @@ func TestUserIDFromMeta(t *testing.T) {
 	}
 	if got := UserIDFromMeta(nil); got != "" {
 		t.Fatalf("expected empty on nil meta, got %q", got)
+	}
+}
+
+func TestPostMessageHTTPStatusError(t *testing.T) {
+	srv502 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("upstream unavailable"))
+	}))
+	defer srv502.Close()
+
+	// Non-JSON non-2xx: Response is nil, error string unchanged.
+	c1 := NewBotClient(Config{APIBase: srv502.URL, HTTPClient: srv502.Client()})
+	_, err := c1.PostMessage(context.Background(), "tok", map[string]string{"text": "hi"})
+	var httpErr *HTTPStatusError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("expected *HTTPStatusError, got %v", err)
+	}
+	if httpErr.StatusCode != http.StatusBadGateway || httpErr.Response != nil {
+		t.Fatalf("unexpected error fields: %+v", httpErr)
+	}
+	if want := "slack API returned 502: upstream unavailable"; httpErr.Error() != want {
+		t.Fatalf("Error() = %q, want %q", httpErr.Error(), want)
+	}
+
+	// JSON non-2xx: decoded Slack envelope is preserved in Response.
+	srv429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"ok":false,"error":"rate_limited"}`))
+	}))
+	defer srv429.Close()
+
+	c2 := NewBotClient(Config{APIBase: srv429.URL, HTTPClient: srv429.Client()})
+	_, err = c2.PostMessage(context.Background(), "tok", map[string]string{"text": "hi"})
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("expected *HTTPStatusError, got %v", err)
+	}
+	if httpErr.Response == nil || httpErr.Response.OK || httpErr.Response.Error != "rate_limited" {
+		t.Fatalf("expected decoded rate_limited envelope, got %+v", httpErr.Response)
+	}
+	if want := fmt.Sprintf("slack API returned %d:", http.StatusTooManyRequests); !strings.HasPrefix(httpErr.Error(), want) {
+		t.Fatalf("Error() = %q, want prefix %q", httpErr.Error(), want)
 	}
 }

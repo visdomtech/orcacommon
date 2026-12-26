@@ -84,7 +84,7 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * **Path**: `httpserver/`
 
 ### 13. [Slack](slack/doc.go)
-* **Responsibility**: Incoming webhook URL validation (`hooks.slack.com`/`hooks.slack-gov.com`, HTTPS only), `PostWebhook` retry policy with URL-secret-safe errors, bot `chat.postMessage` client (`UserIDFromMeta`), and `mrkdwn` escape/truncate/date-token helpers.
+* **Responsibility**: Incoming webhook URL validation (`hooks.slack.com`/`hooks.slack-gov.com`, HTTPS only), `PostWebhook` retry policy with URL-secret-safe errors, bot `chat.postMessage` client (`UserIDFromMeta`, `HTTPStatusError` with decoded envelope on non-2xx), and `mrkdwn` escape/truncate/date-token helpers.
 * **Path**: `slack/`
 
 ### 14. [Rate Limit](ratelimit/doc.go)

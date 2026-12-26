@@ -36,7 +36,8 @@ var installOverridesOnce sync.Once
 
 // InstallGlobalOverrides installs huma's global error override (legacy
 // {"error": msg} shape, validation 422 collapsed to 400 without detail leaks)
-// and sets humamux.MultipartMaxMemory (default 10 MiB when <= 0). Idempotent.
+// and sets humamux.MultipartMaxMemory (default 10 MiB when <= 0). Only the first
+// call takes effect (first-call-wins); later calls are ignored.
 func InstallGlobalOverrides(multipartMaxMemory int64) {
 	installOverridesOnce.Do(func() {
 		huma.NewError = func(status int, msg string, errs ...error) huma.StatusError {
@@ -60,7 +61,9 @@ type APIConfig struct {
 	Title          string
 	Version        string
 	BasePathPrefix string
-	MiddlewareKey  string
+	// MiddlewareKey is the operation metadata key holding []mux.MiddlewareFunc
+	// (default "orca:middleware"). It must match OpDefaults.MiddlewareKey.
+	MiddlewareKey string
 }
 
 func (c APIConfig) middlewareKey() string {
@@ -123,6 +126,14 @@ func NewAPI(router *mux.Router, cfg APIConfig) huma.API {
 	})
 
 	applyMiddleware := func(op *huma.Operation, route *mux.Route) {
+		for metaKey, v := range op.Metadata {
+			if metaKey == key {
+				continue
+			}
+			if other, ok := v.([]mux.MiddlewareFunc); ok && len(other) > 0 {
+				panic(fmt.Sprintf("humax: %s %s middleware registered under metadata key %q but API expects %q (align APIConfig.MiddlewareKey and OpDefaults.MiddlewareKey)", op.Method, op.Path, metaKey, key))
+			}
+		}
 		v, ok := op.Metadata[key]
 		if !ok {
 			return
@@ -169,7 +180,10 @@ func (c *RouterCache) GetOrCreate(router *mux.Router) huma.API {
 	return api
 }
 
-// Clear removes all cached APIs, draining in place under the mutex.
+// Clear drops cached API entries from the map only; it cannot unregister
+// routes already added to a mux.Router. Only call before registering on a
+// brand-new router — re-creating an API on a reused router registers duplicate
+// routes and the original handlers still match first.
 func (c *RouterCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -210,8 +224,10 @@ func NormalizeSpecPath(p string) string {
 type OpDefaults struct {
 	MaxBodyBytes    int64
 	BodyReadTimeout time.Duration
-	MiddlewareKey   string
-	Middleware      []mux.MiddlewareFunc
+	// MiddlewareKey must match APIConfig.MiddlewareKey (default "orca:middleware").
+	// A mismatch with the API's key panics during route registration.
+	MiddlewareKey string
+	Middleware    []mux.MiddlewareFunc
 }
 
 // RegisterOp wraps huma.Register applying defaults and appending defaults.Middleware

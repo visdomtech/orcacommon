@@ -27,6 +27,12 @@ const restoreMaintenanceTimeout = 30 * time.Second
 // Credentials are passed via PGPASSWORD (never on the command line), the pool
 // is reset and pinged after database recreation, and on failure the keyed pool
 // (and its embedded Postgres instance) is closed via ClosePoolWithKey.
+//
+// Callers must run RestoreDump during single-process startup BEFORE serving
+// traffic or starting other pool users, and must not assume the keyed pool stays
+// open on failure: on any restore error (including non-wait exit/signal errors)
+// the deferred ClosePoolWithKey closes that pool and stops its embedded Postgres
+// instance. Exit code 1 from pg_restore is treated as warnings only.
 func RestoreDump(ctx context.Context, dbcfg DBConfig, opts RestoreOptions) (retErr error) {
 	if opts.DumpFile == "" {
 		return errors.New("restore dump file path is required")
@@ -122,9 +128,10 @@ func RestoreDump(ctx context.Context, dbcfg DBConfig, opts RestoreOptions) (retE
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		// pg_restore exit code 1 indicates warnings (e.g. "relation does not
-		// exist" with --if-exists); exit code >1 indicates real failures.
+		// exist" with --if-exists); any other exit code (including -1 when
+		// terminated by a signal) indicates real failures.
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() <= 1 {
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 			slog.Warn("pg_restore completed with warnings (continuing)",
 				"err", err, "elapsed", time.Since(restoreStart))
 		} else {

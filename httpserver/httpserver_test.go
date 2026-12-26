@@ -1,7 +1,9 @@
 package httpserver
 
 import (
+	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -93,5 +95,109 @@ func TestSSEWriterThroughMiddleware(t *testing.T) {
 	got := s.body.String()
 	if got != "event: config\ndata: {\"k\":\"v\"}\n\n: keepalive\n\n" {
 		t.Fatalf("SSE output = %q", got)
+	}
+}
+
+func TestErrorResponseLoggerRedactsBodySecrets(t *testing.T) {
+	var logBuf strings.Builder
+	oldLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(oldLogger)
+
+	sawRawPassword := false
+	h := ErrorResponseLogger(ErrorLogOptions{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		sawRawPassword = strings.Contains(string(b), "top-secret-pw")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"token":"resp-secret-token"}`))
+	}))
+
+	body := `{"password":"top-secret-pw","nested":{"client_secret":"nested-secret"}}`
+	req := httptest.NewRequest(http.MethodPost, "/setpassword", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rw := httptest.NewRecorder()
+	h.ServeHTTP(rw, req)
+
+	if rw.Code != http.StatusBadRequest || !sawRawPassword {
+		t.Fatalf("handler should receive raw body and return 400, got code=%d sawRaw=%v", rw.Code, sawRawPassword)
+	}
+	logged := logBuf.String()
+	for _, secret := range []string{"top-secret-pw", "nested-secret", "resp-secret-token"} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("log leaked secret %q: %s", secret, logged)
+		}
+	}
+	if !strings.Contains(logged, "[REDACTED]") {
+		t.Fatalf("expected redaction marker in log output: %s", logged)
+	}
+}
+
+func TestRedactSensitiveJSONBodyEdgeCases(t *testing.T) {
+	arr := redactSensitiveJSONBody([]byte(`[{"apiKey":"k","keep":"ok"},["raw","strings"],{"Current-Password":"p","MAX_TOKENS":100}]`))
+	s := string(arr)
+	for _, secret := range []string{"\"k\"", "\"p\""} {
+		if strings.Contains(s, secret) {
+			t.Fatalf("array element secret leaked in %s", s)
+		}
+	}
+	if !strings.Contains(s, `"MAX_TOKENS":100`) || !strings.Contains(s, `"keep":"ok"`) {
+		t.Fatalf("non-secret values altered: %s", s)
+	}
+	plain := []byte("user password = nope")
+	if got := redactSensitiveJSONBody(plain); string(got) != string(plain) {
+		t.Fatalf("non-JSON body modified: %s", string(got))
+	}
+}
+
+func TestCORSSuffixRequiresHTTPS(t *testing.T) {
+	cfg := CORSConfig{AllowedHostSuffixes: []string{"example.com"}, AllowCredentials: true, AllowLocalhost: true}
+	if isOriginAllowed("http://app.example.com", nil, cfg) {
+		t.Fatal("http origin on allowed suffix must not be reflected")
+	}
+	if !isOriginAllowed("https://app.example.com", nil, cfg) {
+		t.Fatal("https origin on allowed suffix should be reflected")
+	}
+	if !isOriginAllowed("http://localhost:3000", nil, cfg) {
+		t.Fatal("localhost http origin should still be allowed")
+	}
+}
+
+func TestAttachShutdownSignalCleansRegistry(t *testing.T) {
+	srv := &http.Server{}
+	AttachShutdownSignal(srv)
+	AttachShutdownSignal(srv)
+	if _, ok := serverShutdowns.Load(srv); !ok {
+		t.Fatal("expected server registered in shutdown map")
+	}
+	ctx := srv.ConnContext(context.Background(), nil)
+	ch := ShutdownFromContext(ctx)
+	if ch == nil {
+		t.Fatal("expected shutdown channel on connection context")
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, present := serverShutdowns.Load(srv)
+		if !present {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("serverShutdowns entry must be deleted after shutdown")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected shutdown channel closed after Shutdown")
+	}
+}
+
+func TestStripSSELineBreaks(t *testing.T) {
+	if got := stripSSELineBreaks("config\n\nevent: forged\rdata: bad"); strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("CR/LF not stripped: %q", got)
 	}
 }

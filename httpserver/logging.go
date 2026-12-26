@@ -57,6 +57,63 @@ func RedactRequestHeaders(r *http.Request) *http.Request {
 	return rClone
 }
 
+// sensitiveBodyKeys are exact normalized (lowercase, without '_' or '-') JSON
+// field names whose values are redacted before body logging.
+var sensitiveBodyKeys = map[string]bool{
+	"password": true, "passwd": true, "passphrase": true,
+	"secret": true, "clientsecret": true,
+	"token": true, "accesstoken": true, "refreshtoken": true, "idtoken": true,
+	"apikey": true, "privatekey": true, "signingkey": true, "authorization": true,
+}
+
+func isSensitiveBodyKey(key string) bool {
+	norm := strings.ToLower(key)
+	norm = strings.NewReplacer("_", "", "-", "").Replace(norm)
+	return sensitiveBodyKeys[norm] || strings.HasSuffix(norm, "password") || strings.HasSuffix(norm, "secret")
+}
+
+func redactJSONValue(v any) {
+	switch val := v.(type) {
+	case map[string]any:
+		for k, child := range val {
+			if isSensitiveBodyKey(k) {
+				val[k] = "[REDACTED]"
+				continue
+			}
+			redactJSONValue(child)
+		}
+	case []any:
+		for _, child := range val {
+			redactJSONValue(child)
+		}
+	}
+}
+
+// redactSensitiveJSONBody redacts credential-bearing JSON fields in captured
+// request/response bodies for logging. Non-JSON or non-object/array bodies are
+// returned unchanged. Never used on bytes forwarded to handlers/callers.
+func redactSensitiveJSONBody(data []byte) []byte {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return data
+	}
+	var v any
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return data
+	}
+	switch v.(type) {
+	case map[string]any, []any:
+	default:
+		return data
+	}
+	redactJSONValue(v)
+	out, err := json.Marshal(v)
+	if err != nil {
+		return data
+	}
+	return out
+}
+
 // PrettyBody returns a slog-friendly representation of an HTTP body: indented
 // raw JSON (implementing slog.LogValuer) for JSON content types, plain string otherwise.
 func PrettyBody(data []byte, contentType string) any {
@@ -105,22 +162,30 @@ func (t *DebugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	rClone := RedactRequestHeaders(req)
-	rawReq, _ := httputil.DumpRequest(rClone, false)
-
 	resp, err := t.base().RoundTrip(req)
 	duration := time.Since(start)
 	if err != nil {
-		slog.Debug("outbound HTTP request failed",
-			slog.String("label", t.Label),
-			slog.Duration("duration", duration),
-			slog.Group("request",
-				slog.String("head", strings.TrimSpace(string(rawReq))),
-				slog.Any("body", PrettyBody(reqBody, req.Header.Get("Content-Type"))),
-			),
-			slog.String("error", err.Error()),
-		)
+		if debugEnabled {
+			rawReq, _ := httputil.DumpRequest(RedactRequestHeaders(req), false)
+			slog.Debug("outbound HTTP request failed",
+				slog.String("label", t.Label),
+				slog.Duration("duration", duration),
+				slog.Group("request",
+					slog.String("head", strings.TrimSpace(string(rawReq))),
+					slog.Any("body", PrettyBody(redactSensitiveJSONBody(reqBody), req.Header.Get("Content-Type"))),
+				),
+				slog.String("error", err.Error()),
+			)
+		}
 		return resp, err
+	}
+
+	level := slog.LevelDebug
+	if resp.StatusCode >= http.StatusBadRequest {
+		level = slog.LevelWarn
+	}
+	if !debugEnabled && level != slog.LevelWarn {
+		return resp, nil
 	}
 
 	var respBody []byte
@@ -135,21 +200,18 @@ func (t *DebugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 
-	level := slog.LevelDebug
-	if resp.StatusCode >= 400 {
-		level = slog.LevelWarn
-	}
+	rawReq, _ := httputil.DumpRequest(RedactRequestHeaders(req), false)
 	slog.Log(req.Context(), level, "outbound HTTP exchange",
 		slog.String("label", t.Label),
 		slog.Int("status", resp.StatusCode),
 		slog.Duration("duration", duration),
 		slog.Group("request",
 			slog.String("head", strings.TrimSpace(string(rawReq))),
-			slog.Any("body", PrettyBody(reqBody, req.Header.Get("Content-Type"))),
+			slog.Any("body", PrettyBody(redactSensitiveJSONBody(reqBody), req.Header.Get("Content-Type"))),
 		),
 		slog.Group("response",
 			slog.Any("headers", SanitizeHeaders(resp.Header)),
-			slog.Any("body", PrettyBody(respBody, resp.Header.Get("Content-Type"))),
+			slog.Any("body", PrettyBody(redactSensitiveJSONBody(respBody), resp.Header.Get("Content-Type"))),
 		),
 	)
 	return resp, nil

@@ -3,6 +3,7 @@ package httpserver
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -41,7 +42,7 @@ func (s *SSEWriter) WriteEvent(event string, dataJSON []byte) error {
 	if err := s.rc.SetWriteDeadline(time.Now().Add(s.timeout)); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, dataJSON); err != nil {
+	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", stripSSELineBreaks(event), dataJSON); err != nil {
 		return err
 	}
 	return s.rc.Flush()
@@ -53,8 +54,17 @@ func (s *SSEWriter) WriteComment(text string) error {
 	if err := s.rc.SetWriteDeadline(time.Now().Add(s.timeout)); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(s.w, ": %s\n\n", text); err != nil {
+	if _, err := fmt.Fprintf(s.w, ": %s\n\n", stripSSELineBreaks(text)); err != nil {
 		return err
 	}
 	return s.rc.Flush()
+}
+
+func stripSSELineBreaks(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, s)
 }

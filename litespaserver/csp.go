@@ -189,6 +189,9 @@ func LoadCSPConfig(ctx context.Context, pool *pgxpool.Pool, frontendName string)
 // litespa_settings. Callers should Validate before saving if user-supplied.
 func SaveCSPConfig(ctx context.Context, pool *pgxpool.Pool, frontendName string, cfg CSPConfig) error {
 	key := cspConfigKey(frontendName)
+	if pool == nil {
+		return fmt.Errorf("SaveCSPConfig(%q): postgres pool is nil", key)
+	}
 	raw, err := json.Marshal(cfg.Normalize())
 	if err != nil {
 		return fmt.Errorf("SaveCSPConfig(%q): marshal: %w", key, err)

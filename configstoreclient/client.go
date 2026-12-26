@@ -19,7 +19,9 @@ const (
 	tenantPrefix     = apiPrefix + "/tenants/"
 	typePrefix       = apiPrefix + "/tenant-types/"
 	maxErrorBodySize = 1 << 20
-	systemKeyPrefix  = "system."
+	// maxResponseBodySize bounds 2xx JSON envelopes (matches authclient).
+	maxResponseBodySize = 16 << 20
+	systemKeyPrefix     = "system."
 )
 
 // ErrSystemKey is returned before any request when a key argument uses the
@@ -218,8 +220,12 @@ func (c *Client) post(ctx context.Context, operation, path string, request, out 
 		return decodeAPIError(resp)
 	}
 
+	body, err := utils.ReadBounded(resp.Body, maxResponseBodySize)
+	if err != nil {
+		return fmt.Errorf("configstoreclient: %s: read response: %w", operation, err)
+	}
 	var response envelope
-	decoder := json.NewDecoder(resp.Body)
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	if err := decoder.Decode(&response); err != nil {
 		return fmt.Errorf("configstoreclient: %s: decode response: %w", operation, err)
 	}

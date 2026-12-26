@@ -94,13 +94,13 @@ func (c *BotClient) PostMessage(ctx context.Context, accessToken string, payload
 		return nil, fmt.Errorf("read slack response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := body
+		snippet := string(body)
 		if len(snippet) > maxErrorSnippet {
-			snippet = snippet[:maxErrorSnippet]
+			snippet = strings.ToValidUTF8(snippet[:maxErrorSnippet], "")
 		}
 		httpErr := &HTTPStatusError{
 			StatusCode: resp.StatusCode,
-			Body:       string(snippet),
+			Body:       snippet,
 		}
 		var apiErr APIResponse
 		if err := json.Unmarshal(body, &apiErr); err == nil {

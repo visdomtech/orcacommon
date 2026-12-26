@@ -1,12 +1,12 @@
 # Auth Client — `authclient`
 
-A typed HTTP client for auth-go's `/console/*` management routes and OAuth2 vault endpoints. Shares canonical wire DTOs from `orcacommon/authapi` so callers incur **no runtime dependency** on auth-go (moved from `orcaagents/service/authclient`).
+A typed HTTP client for auth-go's `/console/*` management routes, `/apikeys/all`, and OAuth2 vault endpoints. Shares canonical wire DTOs from `orcacommon/authapi` so callers incur **no runtime dependency** on auth-go (moved from `orcaagents/service/authclient`).
 
 ---
 
 ## Responsibility
 
-- Provide a `Client` that calls auth-go's existing `/console/*` management endpoints
+- Provide a `Client` that calls auth-go's existing `/console/*` management endpoints, `/apikeys/all`, and OAuth2 vault routes
 - Use canonical wire DTOs from `orcacommon/authapi` (type aliases in `types.go`) plus local response projections, with no `auth-go` import
 - Handle the **bare-JSON** response format used by console endpoints (NOT the
   `{"success":...}` wrapper used by `/auth/*` endpoints)
@@ -31,46 +31,18 @@ func New(baseURL string, httpClient *http.Client) (*Client, error)
 
 ---
 
-## Method → Route Mapping
+## Route Families
 
-| Method | HTTP | auth-go Route |
-|--------|------|---------------|
-| `ListUsers(ctx)` | GET | `/console/useraccounts` |
-| `ListUsersByWorkspace(ctx, workspaceID)` | GET | `/console/useraccounts?workspaceId={id}` |
-| `ListUsersWithSystem(ctx, workspaceID, includeSystem)` | GET | `/console/useraccounts?includeSystem=true[&workspaceId={id}]` |
-| `SearchUsers(ctx, req)` | POST | `/console/useraccounts/search` |
-| `GetUser(ctx, userID)` | GET | `/console/useraccounts/{userId}` |
-| `CreateUser(ctx, req)` | POST | `/console/useraccounts/create` |
-| `UpdateUser(ctx, req)` | POST | `/console/useraccounts/update` |
-| `SetPassword(ctx, req)` | POST | `/console/useraccounts/setpassword` |
-| `HasTOTP(ctx, userID)` | GET | `/console/useraccounts/{userId}/hastotpconfig` |
-| `RemoveTOTP(ctx, userID)` | DELETE | `/console/useraccounts/{userId}/topt` |
-| `LoginAs(ctx, userID, req)` | POST | `/console/useraccounts/{userId}/loginas` |
-| `ListSessions(ctx)` | GET | `/console/sessions` |
-| `ListSessionsByUser(ctx, userID)` | GET | `/console/useraccounts/{userId}/sessions` |
-| `ListSessionsByCustomer(ctx, customerID)` | GET | `/console/customers/{customerId}/sessions` |
-| `ListSessionsByWorkspace(ctx, workspaceID)` | GET | `/console/workspaces/{workspaceId}/sessions` |
-| `ResolveCustomerID(ctx, workspaceID)` | GET | `/console/workspaces/{workspaceId}` |
-| `GetWorkspacesUsersLastUpdated(ctx)` | GET | `/console/workspaces/users-last-updated` |
-| `ListWorkspaces(ctx)` | GET | `/console/workspaces` |
-| `ListCustomers(ctx)` | GET | `/console/customers` |
-| `GetCustomer(ctx, customerID)` | GET | `/console/customers/{customerId}` |
-| `UpdateCustomer(ctx, customerID, req)` | PATCH | `/console/customers/{customerId}` |
-| `ListRoles(ctx)` | GET | `/console/roles` |
-| `CreateRole(ctx, req)` | POST | `/console/roles` |
-| `DeleteRole(ctx, roleID)` | DELETE | `/console/roles/{roleId}` |
-| `ListRoleMembers(ctx, workspaceID)` | GET | `/console/workspaces/{workspaceId}/rolemembers` |
-| `ListMembersForRole(ctx, roleID, workspaceID)` | GET | `/console/roles/{roleId}/members?workspaceId={id}` |
-| `ListRolesForUser(ctx, workspaceID, userID)` | GET | `/console/workspaces/{workspaceId}/users/{userId}/roles` |
-| `AddRole(ctx, workspaceID, userID, req)` | POST | `/console/workspaces/{workspaceId}/users/{userId}/roles` |
-| `RemoveRole(ctx, workspaceID, userID, roleID)` | DELETE | `/console/workspaces/{workspaceId}/users/{userId}/roles/{roleId}` |
-| `ListUserMCPOAuthGrants(ctx, userID)` | GET | `/console/useraccounts/{userId}/mcpoauth-grants` |
-| `RevokeUserMCPOAuthGrant(ctx, userID, familyID)` | DELETE | `/console/useraccounts/{userId}/mcpoauth-grants/{familyId}` |
-| `ListInvitations(ctx, filter)` | GET | `/console/invitations` (`status`, `email` query params) |
-| `GetInvitation(ctx, invitationID)` | GET | `/console/invitations/{invitationId}` |
-| `CreateInvitation(ctx, req)` | POST | `/console/invitations` (201 response) |
-| `ResendInvitation(ctx, invitationID)` | POST | `/console/invitations/{invitationId}/resend` |
-| `RevokeInvitation(ctx, invitationID)` | DELETE | `/console/invitations/{invitationId}` |
+Exact method-to-route wiring lives in `client.go` (console, API keys, MCP OAuth grants, invitations) and `oauth2.go` (OAuth2 vault); consult those files rather than maintaining a duplicate table here. Families:
+
+- `/console/useraccounts` — list (`workspaceId` / `includeSystem` query), `/search`, `/create`, `/update`, `/setpassword`, `/{id}` get, `/{id}/hastotpconfig` (GET) and `/{id}/topt` (DELETE) for TOTP, `/{id}/loginas` (POST), `/{id}/sessions`, `/{id}/roles` (list/add/remove role via role ID in path), `/{id}/mcpoauth-grants` (list) and `/{id}/mcpoauth-grants/{familyId}` (DELETE).
+- `/console/sessions`, `/console/workspaces/{id}/sessions`, `/console/customers/{id}/sessions` — session listings.
+- `/console/workspaces` — list, `/{id}` resolve customer, `/users-last-updated`, `/{id}/rolemembers`.
+- `/console/customers` — list, `/{id}` get and PATCH update.
+- `/console/roles` — list, POST create, `DELETE /{id}`, `/{id}/members?workspaceId=`.
+- `/console/invitations` — GET list (`status`, `email` filters), GET `/{id}`, POST create (201), POST `/{id}/resend`, DELETE `/{id}`.
+- `/apikeys/all` — `GET` returning `map[string]APIKeyInfo` (`ListAllAPIKeys`); note it sits outside `/console/*` but uses the same bare-JSON convention.
+- OAuth2 vault (outside `/console/*`, `oauth2.go`): `GET /oauth2/token` (fetch token or check credential; 404 maps to nil result), `GET /oauth2/authorize` (builds authorize URL with `successURL` query), `DELETE /oauth2/credentials` (revoke by provider/key query params).
 
 ---
 
@@ -91,7 +63,8 @@ and `LastPasswordResetJTI` carry `json:"-"` in `authapi.UserAccount` and never s
 
 | File | Purpose |
 |------|---------|
-| `client.go` | `Client` struct, `New()`, `APIError`, typed methods, `do`/`postJSON`/`getJSON` helpers |
+| `client.go` | `Client` struct, `New()`, `APIError`, console/API-key/grant/invitation methods, `do`/`postJSON`/`getJSON` helpers |
+| `oauth2.go` | OAuth2 vault token/authorize/credential methods and query helpers |
 | `types.go` | Aliases to `authapi` canonical DTOs, deprecated request aliases, and local response projections |
 | `client_test.go` | HTTP tests against real httptest servers |
 

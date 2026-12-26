@@ -130,7 +130,6 @@ func ErrorResponseLogger(opts ErrorLogOptions) func(http.Handler) http.Handler {
 
 			rClone := r.Clone(r.Context())
 			rClone.Header = SanitizeHeaders(rClone.Header, opts.SensitiveHeaders...)
-			rawReqHeader, _ := httputil.DumpRequest(rClone, false)
 
 			rec := &captureRecorder{
 				statusRecorder: statusRecorder{ResponseWriter: w, status: http.StatusOK},
@@ -139,16 +138,17 @@ func ErrorResponseLogger(opts ErrorLogOptions) func(http.Handler) http.Handler {
 			next.ServeHTTP(rec, r)
 
 			if rec.status >= 400 {
+				rawReqHeader, _ := httputil.DumpRequest(rClone, false)
 				slog.Warn("HTTP error exchange",
 					slog.Int("status", rec.status),
 					slog.Duration("duration", time.Since(start)),
 					slog.Group("request",
 						slog.String("head", strings.TrimSpace(string(rawReqHeader))),
-						slog.Any("body", PrettyBody(reqBody, r.Header.Get("Content-Type"))),
+						slog.Any("body", PrettyBody(redactSensitiveJSONBody(reqBody), r.Header.Get("Content-Type"))),
 					),
 					slog.Group("response",
 						slog.Any("headers", SanitizeHeaders(rec.Header(), opts.SensitiveHeaders...)),
-						slog.Any("body", PrettyBody(rec.body.Bytes(), rec.Header().Get("Content-Type"))),
+						slog.Any("body", PrettyBody(redactSensitiveJSONBody(rec.body.Bytes()), rec.Header().Get("Content-Type"))),
 					),
 				)
 			}

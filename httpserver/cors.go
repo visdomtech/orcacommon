@@ -11,7 +11,7 @@ import (
 // and always emits Vary: Origin when reflecting a specific origin.
 type CORSConfig struct {
 	AllowedOrigins      []string
-	AllowedHostSuffixes []string
+	AllowedHostSuffixes []string // domain suffixes matched for https origins only (http localhost via AllowLocalhost)
 	AllowLocalhost      bool
 	LocalWildcard       bool // caller passes config.IsLocalEnv(); library never reads ENV
 	AllowCredentials    bool
@@ -89,6 +89,9 @@ func isOriginAllowed(origin string, allowed map[string]bool, cfg CORSConfig) boo
 	host := strings.ToLower(u.Hostname())
 	if cfg.AllowLocalhost && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
 		return true
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
 	}
 	for _, suffix := range cfg.AllowedHostSuffixes {
 		s := strings.ToLower(strings.TrimPrefix(suffix, "."))

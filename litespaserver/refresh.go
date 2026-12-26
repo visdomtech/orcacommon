@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 )
@@ -28,6 +29,7 @@ var (
 //
 // Request JSON: {"fever":"<optional version>", "frontend":"<optional map key>"}.
 // When "frontend" is omitted, the sole entry of servers is used (or servers[""]).
+// Empty body or "{}" refreshes; malformed or >1 KiB JSON bodies return 400.
 func NewRefreshHandler(servers map[string]*Server) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
@@ -35,7 +37,10 @@ func NewRefreshHandler(servers map[string]*Server) http.Handler {
 			Frontend string `json:"frontend"`
 		}
 		if r.Body != nil {
-			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&payload)
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
+				writeRefreshJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON request body"})
+				return
+			}
 		}
 
 		srv := resolveServer(servers, payload.Frontend)
@@ -53,7 +58,7 @@ func NewRefreshHandler(servers map[string]*Server) http.Handler {
 			}
 			if err != nil {
 				if errors.Is(err, ErrVersionPersist) {
-					slog.Error("failed to persist frontend version", "error", err.Error())
+					slog.ErrorContext(r.Context(), "failed to persist frontend version", "error", err.Error())
 					writeRefreshJSON(w, http.StatusServiceUnavailable, map[string]string{
 						"error": "failed to persist frontend version",
 					})

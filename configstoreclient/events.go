@@ -17,6 +17,10 @@ import (
 // 1 MiB HTTP request limit for JSON escaping and RESP-originated hash events.
 const maxSSELineBytes = 4 << 20
 
+// maxSSEEventBytes bounds cumulative data-line bytes buffered for one SSE
+// event before its terminating blank line.
+const maxSSEEventBytes = 16 << 20
+
 // SubscribeEvents opens an SSE stream of committed mutation events for tenant.
 // The keys slice filters events by exact key on the server. A nil or empty
 // slice receives every event for the tenant. SubscribeEvents blocks and calls
@@ -72,6 +76,7 @@ func (c *Client) SubscribeEvents(ctx context.Context, tenant TenantRef, keys []s
 	scanner.Buffer(make([]byte, 64*1024), maxSSELineBytes)
 	var eventName string
 	var data []string
+	dataBytes := 0
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
@@ -87,6 +92,7 @@ func (c *Client) SubscribeEvents(ctx context.Context, tenant TenantRef, keys []s
 			}
 			eventName = ""
 			data = data[:0]
+			dataBytes = 0
 			continue
 		}
 		if strings.HasPrefix(line, ":") {
@@ -100,6 +106,10 @@ func (c *Client) SubscribeEvents(ctx context.Context, tenant TenantRef, keys []s
 		case "event":
 			eventName = value
 		case "data":
+			dataBytes += len(value) + 1
+			if dataBytes > maxSSEEventBytes {
+				return fmt.Errorf("configstoreclient: SubscribeEvents: event data exceeds %d bytes", maxSSEEventBytes)
+			}
 			data = append(data, value)
 		}
 	}

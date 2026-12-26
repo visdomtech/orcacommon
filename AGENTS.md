@@ -23,7 +23,7 @@ orcacommon/
 ├── lazy/              Generic thread-safe lazy initializer (singleflight + atomic.Pointer)
 ├── litespaserver/      CDN-hosted SPA server with CSP nonce injection, CSP DB persistence, refresh handler
 ├── postgres/           PostgreSQL pool, migrations (Atlas), SQLSTATE/Querier helpers, RestoreDump, embedded PG
-├── ratelimit/          Per-key token-bucket and fixed-window rate limiters (LRU + idle eviction)
+├── ratelimit/          Per-key token-bucket and sliding-window rate limiters (LRU + idle eviction)
 ├── slack/              Slack webhook validation/delivery with retries, chat.postMessage bot client, mrkdwn
 └── utils/              Conversion, HTTP/URL/SSRF safety, client IP resolution, slog helpers, embedded PG probes
 ```
@@ -69,7 +69,7 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * **Path**: `configstoreclient/`
 
 ### 9. [Auth Client](authclient/AGENTS.md)
-* **Responsibility**: Typed HTTP client for auth-go `/console/*` and OAuth2 vault endpoints with DTOs from `authapi/`, bounded reads, and typed `APIError`. Moved from `orcaagents/service/authclient`.
+* **Responsibility**: Typed HTTP client for auth-go `/console/*`, `/apikeys/all`, and OAuth2 vault endpoints with DTOs from `authapi/`, bounded reads, and typed `APIError`. Moved from `orcaagents/service/authclient`.
 * **Path**: `authclient/`
 
 ### 9a. [Auth API DTOs](authapi/enums.go)
@@ -93,7 +93,7 @@ Most packages are stateless libraries for downstream services. `appconfig` owns 
 * **Path**: `slack/`
 
 ### 14. [Rate Limit](ratelimit/doc.go)
-* **Responsibility**: Per-key token-bucket (`BucketLimiter`) and fixed-window (`WindowLimiter`) rate limiters with SHA-256 map keys, LRU/idle eviction, and dynamic limit updates.
+* **Responsibility**: Per-key token-bucket (`BucketLimiter`) and sliding-window (`WindowLimiter`) rate limiters with SHA-256 map keys, LRU/idle eviction, and dynamic limit updates.
 * **Path**: `ratelimit/`
 
 ---

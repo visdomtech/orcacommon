@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/visdomtech/orcacommon/authapi"
@@ -818,4 +819,31 @@ func mustNew(t *testing.T, baseURL string) *Client {
 		t.Fatalf("New: %v", err)
 	}
 	return c
+}
+
+func TestNewAPIErrorUTF8SafeTruncation(t *testing.T) {
+	body := strings.Repeat("a", maxErrorMsgLen-1) + "ééé"
+	apiErr := newAPIError(http.StatusBadRequest, []byte(body))
+	if !utf8.ValidString(apiErr.Message) {
+		t.Fatalf("truncated APIError message is not valid UTF-8")
+	}
+	if !strings.HasSuffix(apiErr.Message, "...") {
+		t.Fatalf("expected ellipsis suffix on truncated message")
+	}
+}
+
+func TestClientErrorResponseSizeCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(strings.Repeat("e", maxErrorBytes+1024)))
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.getJSON(context.Background(), "/ping", nil)
+	if err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("expected size-limit APIError message, got %v", err)
+	}
 }

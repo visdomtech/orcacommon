@@ -63,14 +63,19 @@ type Config struct {
 // AttachShutdownSignal wires shutdown channel propagation into an existing
 // http.Server (useful for callers like ADK/H2C that customize srv fields).
 // Preserves an existing ConnContext if present and defaults ReadHeaderTimeout
-// to 10s when unset.
+// to 10s when unset. Idempotent per server; graceful Shutdown closes the
+// channel and removes the registry entry (http.Server.Close does not run
+// RegisterOnShutdown callbacks).
 func AttachShutdownSignal(srv *http.Server) {
 	if srv == nil {
 		return
 	}
 	st := &shutdownState{ch: make(chan struct{})}
-	actual, _ := serverShutdowns.LoadOrStore(srv, st)
-	state := actual.(*shutdownState)
+	_, loaded := serverShutdowns.LoadOrStore(srv, st)
+	if loaded {
+		return
+	}
+	state := st
 
 	prevConnContext := srv.ConnContext
 	srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
@@ -81,6 +86,7 @@ func AttachShutdownSignal(srv *http.Server) {
 	}
 	srv.RegisterOnShutdown(func() {
 		state.once.Do(func() { close(state.ch) })
+		serverShutdowns.Delete(srv)
 	})
 	if srv.ReadHeaderTimeout <= 0 {
 		srv.ReadHeaderTimeout = defaultReadHeaderTimeout

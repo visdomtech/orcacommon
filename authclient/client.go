@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -501,7 +502,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, err := utils.ReadBounded(resp.Body, maxErrorBytes)
 		if err != nil {
-			return &APIError{StatusCode: resp.StatusCode, Message: "read error response failed"}
+			if errors.Is(err, utils.ErrResponseTooLarge) {
+				return &APIError{StatusCode: resp.StatusCode, Message: "read error response failed: body exceeds size limit"}
+			}
+			return &APIError{StatusCode: resp.StatusCode, Message: "read error response failed: body read failed"}
 		}
 		return newAPIError(resp.StatusCode, respBody)
 	}
@@ -534,7 +538,7 @@ func newAPIError(status int, body []byte) *APIError {
 		msg = strings.TrimSpace(string(body))
 	}
 	if len(msg) > maxErrorMsgLen {
-		msg = msg[:maxErrorMsgLen] + "..."
+		msg = strings.ToValidUTF8(msg[:maxErrorMsgLen], "") + "..."
 	}
 	return &APIError{StatusCode: status, Message: msg}
 }

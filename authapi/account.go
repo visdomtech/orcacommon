@@ -20,9 +20,10 @@ type UpdatePasswordRequest struct {
 
 // CustomerUpdateRequest is the request body for PATCH /console/customers/{customerId}.
 type CustomerUpdateRequest struct {
-	Name    *string        `json:"name,omitempty"`
-	State   *CustomerState `json:"state,omitempty"`
-	AppHost *string        `json:"appHost,omitempty"`
+	Name               *string        `json:"name,omitempty"`
+	State              *CustomerState `json:"state,omitempty"`
+	AppHost            *string        `json:"appHost,omitempty"`
+	CentralAuthEnabled *bool          `json:"centralAuthEnabled,omitempty"`
 }
 
 // CreateAccountRequest is the request body for POST /console/useraccounts/create.

@@ -375,6 +375,48 @@ func (c *Client) ListAllAPIKeys(ctx context.Context) (map[string]APIKeyInfo, err
 	return keys, nil
 }
 
+// --- Internal session bridge ---
+
+// ExchangeSession calls POST /sessions/exchange on the internal auth-go API.
+func (c *Client) ExchangeSession(ctx context.Context, token, host string) (*SessionExchangeResponse, error) {
+	var resp SessionExchangeResponse
+	err := c.postJSON(ctx, "/sessions/exchange", SessionExchangeRequest{Token: token, Host: host}, &resp)
+	if err != nil {
+		return nil, fmt.Errorf("exchange session: %w", err)
+	}
+	return &resp, nil
+}
+
+// RenewSession calls POST /sessions/renew on the internal auth-go API.
+func (c *Client) RenewSession(ctx context.Context, refreshToken, host string) (*SessionRenewResponse, error) {
+	var resp SessionRenewResponse
+	err := c.postJSON(ctx, "/sessions/renew", SessionRenewRequest{RefreshToken: refreshToken, Host: host}, &resp)
+	if err != nil {
+		return nil, fmt.Errorf("renew session: %w", err)
+	}
+	return &resp, nil
+}
+
+// LogoutSession calls POST /sessions/logout on the internal auth-go API.
+func (c *Client) LogoutSession(ctx context.Context, accessToken, refreshToken, host string) (*SessionLogoutResponse, error) {
+	var resp SessionLogoutResponse
+	err := c.postJSON(ctx, "/sessions/logout", SessionLogoutRequest{AccessToken: accessToken, RefreshToken: refreshToken, Host: host}, &resp)
+	if err != nil {
+		return nil, fmt.Errorf("logout session: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetSessionUserInfo calls POST /sessions/userinfo on the internal auth-go API.
+func (c *Client) GetSessionUserInfo(ctx context.Context, accessToken, refreshToken string) (*SessionUserInfo, error) {
+	var resp SessionUserInfo
+	err := c.postJSON(ctx, "/sessions/userinfo", SessionUserInfoRequest{AccessToken: accessToken, RefreshToken: refreshToken}, &resp)
+	if err != nil {
+		return nil, fmt.Errorf("get session user info: %w", err)
+	}
+	return &resp, nil
+}
+
 // --- MCP OAuth grants ---
 
 // ListUserMCPOAuthGrants lists a user's MCP OAuth refresh-token grants via

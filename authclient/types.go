@@ -23,11 +23,25 @@ const (
 // Customer is a response projection of auth-go's customers table carrying the
 // fields used by authclient consumers. Unknown extra JSON fields are ignored.
 type Customer struct {
-	CustomerID int64         `json:"customerId"`
-	Name       string        `json:"name"`
-	AppHost    string        `json:"appHost"`
-	State      CustomerState `json:"state"`
+	CustomerID         int64         `json:"customerId"`
+	InstanceID         int64         `json:"instanceId"`
+	Name               string        `json:"name"`
+	AppHost            string        `json:"appHost"`
+	State              CustomerState `json:"state"`
+	CentralAuthEnabled bool          `json:"centralAuthEnabled"`
 }
+
+// Internal VPC session-bridge wire aliases.
+type (
+	SessionExchangeRequest  = authapi.SessionExchangeRequest
+	SessionRenewRequest     = authapi.SessionRenewRequest
+	SessionLogoutRequest    = authapi.SessionLogoutRequest
+	SessionUserInfoRequest  = authapi.SessionUserInfoRequest
+	SessionUserInfo         = authapi.SessionUserInfo
+	SessionExchangeResponse = authapi.SessionExchangeResponse
+	SessionRenewResponse    = authapi.SessionRenewResponse
+	SessionLogoutResponse   = authapi.SessionLogoutResponse
+)
 
 // UserAccount is the canonical wire DTO from authapi (includes System).
 // Password and LastPasswordResetJTI carry json:"-" and never serialize.

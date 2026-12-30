@@ -77,6 +77,20 @@ func TestParseUnverifiedClaims(t *testing.T) {
 		t.Fatalf("expired err = %v, want ErrExpiredToken", err)
 	}
 
+	// Instance/shard claim aliases cross-populate in both directions.
+	p = validPayload()
+	p["inst"] = "1000"
+	c, err = ParseUnverifiedClaims(makeRawJWT(t, p))
+	if err != nil || c.InstanceID != "1000" || c.ShardID != "1000" {
+		t.Fatalf("inst-only: c=%+v err=%v", c, err)
+	}
+	p = validPayload()
+	p["sh"] = "1000"
+	c, err = ParseUnverifiedClaims(makeRawJWT(t, p))
+	if err != nil || c.InstanceID != "1000" || c.ShardID != "1000" {
+		t.Fatalf("sh-only: c=%+v err=%v", c, err)
+	}
+
 	// Missing email reports (email) key, not (em).
 	p = validPayload()
 	delete(p, "email")

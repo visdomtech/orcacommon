@@ -23,10 +23,12 @@ const (
 	VerifyCookieName    = "v"
 	MFAExpiryCookieName = "mfa_expiry"
 
-	ClaimKeyID       = "k"
-	ClaimUserType    = "userType"
-	ClaimAuthMethod  = "am"
-	ClaimSessionID   = "s"
+	ClaimKeyID      = "k"
+	ClaimUserType   = "userType"
+	ClaimAuthMethod = "am"
+	ClaimSessionID  = "s"
+	ClaimInstanceID = "inst"
+	// ClaimShardID is the deprecated compatibility alias for ClaimInstanceID.
 	ClaimShardID     = "sh"
 	ClaimWorkspaceID = "ws"
 	ClaimEmail       = "email"
@@ -86,6 +88,7 @@ type Claims struct {
 	UserType    string          `json:"userType,omitempty"`
 	AuthMethod  string          `json:"am,omitempty"`
 	SessionID   string          `json:"s"`
+	InstanceID  string          `json:"inst,omitempty"`
 	ShardID     string          `json:"sh"`
 	WorkspaceID string          `json:"ws"`
 	AssumedBy   string          `json:"ab,omitempty"`
@@ -218,6 +221,12 @@ func ParseUnverifiedClaims(token string) (*Claims, error) {
 	}
 	if claims.Email == "" {
 		return nil, fmt.Errorf("%w: missing email (email)", ErrInvalidToken)
+	}
+	if claims.InstanceID == "" {
+		claims.InstanceID = claims.ShardID
+	}
+	if claims.ShardID == "" {
+		claims.ShardID = claims.InstanceID
 	}
 	return &claims, nil
 }

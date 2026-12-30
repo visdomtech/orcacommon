@@ -86,7 +86,7 @@ func (h *Handler) GoApp(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	setSessionCookies(w, resp.AccessToken, resp.AccessTokenValidUntil, resp.RefreshToken, resp.RefreshTokenValidUntil, h.secure())
+	setSessionCookies(w, r.Host, resp.AccessToken, resp.AccessTokenValidUntil, resp.RefreshToken, resp.RefreshTokenValidUntil, h.secure())
 	target := resp.AppGoURL
 	if target == "" {
 		target = "/"
@@ -116,7 +116,7 @@ func (h *Handler) Renew(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	rVal := cookieValue(r, "r")
 	if rVal == "" || h.client == nil {
-		clearSessionCookies(w, h.secure())
+		clearSessionCookies(w, r.Host, h.secure())
 		writeSuccessData(w, http.StatusUnauthorized, authapi.SessionUserInfo{Active: false})
 		return
 	}
@@ -124,7 +124,7 @@ func (h *Handler) Renew(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var apiErr *authclient.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-			clearSessionCookies(w, h.secure())
+			clearSessionCookies(w, r.Host, h.secure())
 			writeSuccessData(w, http.StatusUnauthorized, authapi.SessionUserInfo{Active: false})
 			return
 		}
@@ -132,7 +132,7 @@ func (h *Handler) Renew(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session renew failed", http.StatusBadGateway)
 		return
 	}
-	setSessionCookies(w, resp.AccessToken, resp.AccessTokenValidUntil, resp.RefreshToken, resp.RefreshTokenValidUntil, h.secure())
+	setSessionCookies(w, r.Host, resp.AccessToken, resp.AccessTokenValidUntil, resp.RefreshToken, resp.RefreshTokenValidUntil, h.secure())
 	if resp.UserInfo != nil {
 		writeSuccessData(w, http.StatusOK, resp.UserInfo)
 		return
@@ -147,14 +147,14 @@ func (h *Handler) Renew(w http.ResponseWriter, r *http.Request) {
 // Logout handles POST /auth/logout.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	h.processLogout(r)
-	clearSessionCookies(w, h.secure())
+	clearSessionCookies(w, r.Host, h.secure())
 	writeSuccessData(w, http.StatusOK, map[string]bool{"active": false})
 }
 
 // ManualLogout handles GET /auth/logout.
 func (h *Handler) ManualLogout(w http.ResponseWriter, r *http.Request) {
 	centralURL := h.processLogout(r)
-	clearSessionCookies(w, h.secure())
+	clearSessionCookies(w, r.Host, h.secure())
 	target := centralURL
 	if target == "" {
 		target = "/"

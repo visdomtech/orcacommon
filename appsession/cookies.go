@@ -14,8 +14,11 @@ func sessionCookieNames() (string, string) {
 	return authn.SessionCookieName, authn.RefreshCookieName
 }
 
-func setSessionCookies(w http.ResponseWriter, accessToken string, accessUntil time.Time, refreshToken string, refreshUntil time.Time, secure bool) {
+func setSessionCookies(w http.ResponseWriter, host string, accessToken string, accessUntil time.Time, refreshToken string, refreshUntil time.Time, secure bool) {
 	sName, rName := sessionCookieNames()
+	// Expire any domain-scoped cookie for the same exact host (e.g. set by
+	// auth-go's setTokenCookie) so it cannot shadow or duplicate the host-only cookie.
+	expireDomainCookies(w, host, secure)
 	http.SetCookie(w, &http.Cookie{
 		Name:     sName,
 		Value:    accessToken,
@@ -38,8 +41,9 @@ func setSessionCookies(w http.ResponseWriter, accessToken string, accessUntil ti
 	})
 }
 
-func clearSessionCookies(w http.ResponseWriter, secure bool) {
+func clearSessionCookies(w http.ResponseWriter, host string, secure bool) {
 	sName, rName := sessionCookieNames()
+	expireDomainCookies(w, host, secure)
 	for _, name := range []string{sName, rName} {
 		http.SetCookie(w, &http.Cookie{
 			Name:     name,
@@ -77,4 +81,28 @@ func cookieTokenUnexpired(value string, now time.Time) bool {
 		return false
 	}
 	return claims.Exp > now.Unix()
+}
+
+func expireDomainCookies(w http.ResponseWriter, host string, secure bool) {
+	domain := strings.TrimSpace(strings.ToLower(host))
+	if i := strings.LastIndexByte(domain, ':'); i != -1 {
+		domain = domain[:i]
+	}
+	if domain == "" {
+		return
+	}
+	sName, rName := sessionCookieNames()
+	for _, name := range []string{sName, rName} {
+		http.SetCookie(w, &http.Cookie{
+			Name:     name,
+			Value:    "",
+			Path:     "/",
+			Domain:   domain,
+			MaxAge:   -1,
+			Expires:  time.Unix(1, 0).UTC(),
+			Secure:   secure,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 }

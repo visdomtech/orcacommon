@@ -28,15 +28,41 @@ func TestCookieTokenUnexpired(t *testing.T) {
 
 func TestClearSessionCookiesHostOnly(t *testing.T) {
 	w := httptest.NewRecorder()
-	clearSessionCookies(w, true)
+	clearSessionCookies(w, "app.example.com:443", true)
 	cookies := w.Result().Cookies()
-	if len(cookies) != 2 {
-		t.Fatalf("got %d cookies, want 2", len(cookies))
+	if len(cookies) != 4 {
+		t.Fatalf("got %d cookies, want 4 (2 domain-clears + 2 host-only)", len(cookies))
 	}
 	for _, c := range cookies {
-		if c.Domain != "" || c.MaxAge != -1 || !c.HttpOnly || !c.Secure || c.Path != "/" {
+		if c.MaxAge != -1 || !c.HttpOnly || !c.Secure || c.Path != "/" || c.Value != "" {
 			t.Fatalf("unexpected cookie: %+v", c)
 		}
+	}
+}
+
+func TestSetSessionCookiesExpiresDomainVariants(t *testing.T) {
+	w := httptest.NewRecorder()
+	until := time.Now().Add(time.Hour)
+	setSessionCookies(w, "app.example.com", "at", until, "rt", until.Add(time.Hour), true)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 4 {
+		t.Fatalf("got %d cookies, want 4", len(cookies))
+	}
+	var hostOnlyTokens int
+	for _, c := range cookies {
+		if c.Value == "" {
+			if c.Domain != "app.example.com" || c.MaxAge != -1 {
+				t.Fatalf("expected domain-clear cookie, got %+v", c)
+			}
+			continue
+		}
+		if c.Domain != "" {
+			t.Fatalf("token cookie must be host-only, got Domain=%q", c.Domain)
+		}
+		hostOnlyTokens++
+	}
+	if hostOnlyTokens != 2 {
+		t.Fatalf("hostOnlyTokens = %d, want 2", hostOnlyTokens)
 	}
 }
 

@@ -11,6 +11,14 @@
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 * **postgres:** add `ClosePools(ctx)` for idempotent process-wide pool and embedded-instance cleanup
 
+## [0.19.2](https://github.com/visdomtech/orcacommon/compare/v0.19.1...v0.19.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* central auth ([#64](https://github.com/visdomtech/orcacommon/issues/64)) ([8c970d0](https://github.com/visdomtech/orcacommon/commit/8c970d07808c5e5f218faf360a9bad742f98ad44))
+* **go.mod:** restore go 1.27.0 for go mod tidy idempotency ([99b6131](https://github.com/visdomtech/orcacommon/commit/99b6131b0212a27c8ceaeffc1cc4a18643228a32))
+
 ## [0.19.1](https://github.com/visdomtech/orcacommon/compare/v0.19.0...v0.19.1) (2026-12-26)
 
 

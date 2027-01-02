@@ -64,9 +64,10 @@ var (
 	fallbackFrameSrcs = []string{"'none'"}
 )
 
-// usesNonce reports whether the policy carries the per-request nonce at all. An
+// usesNonce reports whether the policy carries the per-request nonce in any
+// directive, so one predicate defines what the two per-directive ones imply. An
 // unrecognised mode counts as one that does.
-func (c CSPConfig) usesNonce() bool { return c.NonceMode != NonceModeNone }
+func (c CSPConfig) usesNonce() bool { return c.nonceOnScripts() || c.nonceOnStyles() }
 
 // nonceOnScripts reports whether script-src receives the nonce.
 func (c CSPConfig) nonceOnScripts() bool {

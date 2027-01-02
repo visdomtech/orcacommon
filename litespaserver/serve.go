@@ -67,7 +67,7 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, cfg Config) *Server {
 		slog.InfoContext(ctx, "litespaserver: using custom version manager")
 	}
 	csp, dropped := cfg.CSP.sanitize()
-	if dropped > 0 {
+	if len(dropped) > 0 {
 		slog.WarnContext(ctx, "litespaserver: Config.CSP dropped directive-breaking source values",
 			"dropped", dropped)
 	}
@@ -141,7 +141,7 @@ func (s *Server) Manager() VersionManager { return s.manager }
 // config narrows the policy instead of extending it.
 func (s *Server) SetCSP(cfg CSPConfig) {
 	cfg, dropped := cfg.sanitize()
-	if dropped > 0 {
+	if len(dropped) > 0 {
 		slog.Warn("litespaserver: SetCSP dropped directive-breaking source values", "dropped", dropped)
 	}
 	s.mu.Lock()
@@ -338,59 +338,141 @@ func (s *Server) render(body string, csp CSPConfig, nonce string) string {
 // the per-request nonce to authorise. The double-quoted form is load-bearing.
 const noncePlaceholder = `nonce="NONCE"`
 
+// rawTextElements are the elements whose content the HTML parser reads as text,
+// so a placeholder inside one is a script literal or a style rule, never markup.
+var rawTextElements = map[string]bool{"script": true, "style": true, "textarea": true, "title": true}
+
 // injectNonce rewrites the nonce="NONCE" placeholder the SPA build emits, per
 // element and per NonceMode: only an element whose directive carries the nonce
 // receives the live value. Substituting everywhere would block an element in the
 // directive the mode excludes and, because a nonce knocks 'unsafe-inline' out of
 // that directive, leave it with no fallback either. With no nonce at all the
 // attribute is removed for the same reason. A placeholder that is element content
-// rather than a start-tag attribute (a script literal, a comment) is left
-// untouched — it authorises nothing.
+// rather than a start-tag attribute (a script literal, a style rule, a comment, a
+// doctype, a processing instruction) is left untouched — it authorises nothing.
+//
+// One left-to-right scan decides the context of every placeholder, so a
+// placeholder only becomes an attribute inside a real start tag, and a '>' inside
+// an attribute value does not end that tag.
 func injectNonce(body string, csp CSPConfig, nonce string) string {
 	if !strings.Contains(body, noncePlaceholder) {
 		return body
 	}
 	var b strings.Builder
 	b.Grow(len(body))
-	prev := 0
-	for {
-		rel := strings.Index(body[prev:], noncePlaceholder)
-		if rel < 0 {
-			b.WriteString(body[prev:])
-			return b.String()
+	var (
+		inTag   bool   // a start tag is open
+		tagName string // lower-cased name of that tag
+		quote   byte   // open attribute-value quote inside the tag, 0 when none
+		raw     string // element whose raw-text content is being copied, "" when none
+	)
+	for i := 0; i < len(body); {
+		// Raw-text content runs to its end tag; nothing in it is an attribute.
+		if raw != "" {
+			j := indexFold(body[i:], "</"+raw)
+			if j < 0 {
+				b.WriteString(body[i:])
+				return b.String()
+			}
+			b.WriteString(body[i : i+j])
+			i += j
+			raw = ""
+			continue
 		}
-		start := prev + rel
-		b.WriteString(body[prev:start])
-		elem, isAttr := elementAt(body, start)
-		switch {
-		case !isAttr:
-			b.WriteString(noncePlaceholder)
-		case nonce != "" && csp.nonceCovers(elem):
-			b.WriteString(`nonce="` + nonce + `"`)
+		if inTag && quote == 0 && strings.HasPrefix(body[i:], noncePlaceholder) {
+			if nonce != "" && csp.nonceCovers(tagName) {
+				b.WriteString(`nonce="` + nonce + `"`)
+			}
+			i += len(noncePlaceholder)
+			continue
 		}
-		prev = start + len(noncePlaceholder)
+		c := body[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+		} else if inTag {
+			switch c {
+			case '"', '\'':
+				quote = c
+			case '>':
+				inTag = false
+				if rawTextElements[tagName] {
+					raw = tagName
+				}
+				tagName = ""
+			}
+		} else if c == '<' {
+			if span, ok := opaqueTagSpan(body, i); ok {
+				b.WriteString(span)
+				i += len(span)
+				continue
+			}
+			if name, ok := startTagName(body, i); ok {
+				inTag, tagName = true, name
+			}
+		}
+		b.WriteByte(c)
+		i++
 	}
+	return b.String()
 }
 
-// elementAt reports the lower-cased name of the start tag the attribute at pos
-// belongs to, and whether pos is inside a start tag at all. A '>' between the tag
-// start and pos means the tag already closed, and a '<!' or '<?' opener marks a
-// comment, doctype or processing instruction: in both cases the placeholder is
-// document content — a script literal, a comment — and must be left untouched.
-func elementAt(body string, pos int) (string, bool) {
-	open := strings.LastIndexByte(body[:pos], '<')
-	if open < 0 || strings.ContainsRune(body[open:pos], '>') {
+// opaqueTagSpan reports whether a tag that can carry no nonce attribute starts at
+// i — a comment, a doctype, a processing instruction or an end tag — and returns
+// its full extent, so the caller can copy it verbatim.
+func opaqueTagSpan(body string, i int) (string, bool) {
+	if i+1 >= len(body) || body[i] != '<' {
 		return "", false
 	}
-	rest := body[open+1:]
-	if rest == "" || rest[0] == '!' || rest[0] == '?' {
+	switch body[i+1] {
+	case '!':
+		if strings.HasPrefix(body[i:], "<!--") {
+			if j := strings.Index(body[i:], "-->"); j >= 0 {
+				return body[i : i+j+3], true
+			}
+			return "", false
+		}
+	case '?', '/':
+	default:
 		return "", false
 	}
-	name := rest
-	if end := strings.IndexAny(name, " \t\r\n/>"); end >= 0 {
-		name = name[:end]
+	if j := strings.IndexByte(body[i:], '>'); j >= 0 {
+		return body[i : i+j+1], true
 	}
-	return strings.ToLower(name), true
+	return "", false
+}
+
+// startTagName returns the lower-cased name of the start tag at i, and whether
+// body[i:] begins one at all.
+func startTagName(body string, i int) (string, bool) {
+	if i+1 >= len(body) || body[i] != '<' {
+		return "", false
+	}
+	for j := i + 1; j < len(body); j++ {
+		if strings.IndexByte(" \t\r\n\f/><", body[j]) < 0 {
+			continue
+		}
+		if j == i+1 {
+			return "", false
+		}
+		return strings.ToLower(body[i+1 : j]), true
+	}
+	if len(body) == i+1 {
+		return "", false
+	}
+	return strings.ToLower(body[i+1:]), true
+}
+
+// indexFold returns the index of the first case-insensitive occurrence of pat in
+// s, or -1. HTML end tags are case-insensitive.
+func indexFold(s, pat string) int {
+	for i := 0; i+len(pat) <= len(s); i++ {
+		if strings.EqualFold(s[i:i+len(pat)], pat) {
+			return i
+		}
+	}
+	return -1
 }
 
 // PublicAuthHandler returns the ephemeral token issuance handler

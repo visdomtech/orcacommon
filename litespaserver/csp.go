@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -168,13 +169,30 @@ func cspConfigKey(frontendName string) string {
 	return scopedSettingKey(settingCSPConfigKey, frontendName)
 }
 
-// sourceLists returns one pointer per directive source list, so Normalize and
-// Validate enumerate the fields in a single place.
-func (c *CSPConfig) sourceLists() []*[]string {
-	return []*[]string{
-		&c.DefaultSrcs, &c.FontSrcs, &c.ScriptSrcs, &c.ConnectSrcs, &c.StyleSrcs,
-		&c.ManifestSrcs, &c.ImgSrcs, &c.MediaSrcs, &c.ObjectSrcs, &c.FrameSrcs,
-		&c.BaseURIs, &c.FormActions, &c.FrameAncestors,
+// cspSourceList names one directive's source list, so Normalize, Validate and
+// sanitize enumerate the fields in a single place and can report which directive
+// a value belongs to.
+type cspSourceList struct {
+	name string
+	srcs *[]string
+}
+
+// sourceLists returns one entry per directive source list.
+func (c *CSPConfig) sourceLists() []cspSourceList {
+	return []cspSourceList{
+		{"default-src", &c.DefaultSrcs},
+		{"font-src", &c.FontSrcs},
+		{"script-src", &c.ScriptSrcs},
+		{"connect-src", &c.ConnectSrcs},
+		{"style-src", &c.StyleSrcs},
+		{"manifest-src", &c.ManifestSrcs},
+		{"img-src", &c.ImgSrcs},
+		{"media-src", &c.MediaSrcs},
+		{"object-src", &c.ObjectSrcs},
+		{"frame-src", &c.FrameSrcs},
+		{"base-uri", &c.BaseURIs},
+		{"form-action", &c.FormActions},
+		{"frame-ancestors", &c.FrameAncestors},
 	}
 }
 
@@ -182,9 +200,9 @@ func (c *CSPConfig) sourceLists() []*[]string {
 // emits [] instead of null for each directive, and replaces the empty NonceMode
 // with its explicit default so a persisted config states it.
 func (c CSPConfig) Normalize() CSPConfig {
-	for _, srcs := range c.sourceLists() {
-		if *srcs == nil {
-			*srcs = []string{}
+	for _, list := range c.sourceLists() {
+		if *list.srcs == nil {
+			*list.srcs = []string{}
 		}
 	}
 	if c.NonceMode == "" {
@@ -203,13 +221,13 @@ func (c CSPConfig) Validate() error {
 	default:
 		return fmt.Errorf("invalid CSP nonce mode: %q", c.NonceMode)
 	}
-	for _, srcs := range c.sourceLists() {
-		for _, src := range *srcs {
+	for _, list := range c.sourceLists() {
+		for _, src := range *list.srcs {
 			if src == "" {
-				return fmt.Errorf("empty CSP source value")
+				return fmt.Errorf("empty CSP source value in %s", list.name)
 			}
 			if !validCSPSource(src) {
-				return fmt.Errorf("invalid CSP source value: %q", src)
+				return fmt.Errorf("invalid CSP source value in %s: %q", list.name, src)
 			}
 		}
 	}
@@ -217,24 +235,25 @@ func (c CSPConfig) Validate() error {
 }
 
 // sanitize returns c with every source value that could break out of its
-// directive removed, and the number of values dropped. The serve path applies it
-// to Config.CSP and SetCSP so a malformed list can never add directives to the
+// directive removed, plus one "<directive>: <value>" entry per dropped value so a
+// caller can log what narrowed the policy. The serve path applies it to
+// Config.CSP and SetCSP so a malformed list can never add directives to the
 // header, while the policy is still served: Validate rejects the whole config,
 // which on the serve path would be a harder failure than narrowing it. A nil
 // source is treated as empty, so callers may sanitize before normalizing.
-func (c CSPConfig) sanitize() (CSPConfig, int) {
-	dropped := 0
-	for _, srcs := range c.sourceLists() {
-		kept := make([]string, 0, len(*srcs))
-		for _, src := range *srcs {
+func (c CSPConfig) sanitize() (CSPConfig, []string) {
+	var dropped []string
+	for _, list := range c.sourceLists() {
+		kept := make([]string, 0, len(*list.srcs))
+		for _, src := range *list.srcs {
 			if validCSPSource(src) {
 				kept = append(kept, src)
 				continue
 			}
-			dropped++
+			dropped = append(dropped, list.name+": "+strconv.Quote(src))
 		}
-		if len(kept) != len(*srcs) {
-			*srcs = kept
+		if len(kept) != len(*list.srcs) {
+			*list.srcs = kept
 		}
 	}
 	return c, dropped

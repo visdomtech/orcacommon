@@ -124,7 +124,9 @@ type CSPConfig struct {
 	// BaseURIs, FormActions and FrameAncestors are emitted only when non-empty.
 	// Setting FrameAncestors suppresses the X-Frame-Options header: it is the
 	// legacy equivalent, and leaving it would break framing by an origin the
-	// policy allows in every browser that still reads it.
+	// policy allows in every browser that still reads it. The exception is
+	// Disable, where no policy is served and the header is the only protection
+	// left, so X-Frame-Options stays.
 	BaseURIs       []string
 	FormActions    []string
 	FrameAncestors []string

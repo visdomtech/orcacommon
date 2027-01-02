@@ -110,22 +110,111 @@ func TestServeRoot_InjectNonce_OnlyReplacesPlaceholder(t *testing.T) {
 	}
 }
 
-// TestInjectNonce_LeavesElementContentAlone covers the placeholder shape inside
-// element content: a script literal or comment authorises nothing, so rewriting
-// it there would corrupt the document rather than widen the policy.
-func TestInjectNonce_LeavesElementContentAlone(t *testing.T) {
-	body := `<script>const t = 'nonce="NONCE"';</script><!-- nonce="NONCE" -->`
-	for _, csp := range []CSPConfig{
-		{NonceMode: NonceModeBoth},
-		{NonceMode: NonceModeStyle},
-		{NonceMode: NonceModeNone},
+// TestInjectNonce_RespectsElementContext pins what the substitution scan treats as
+// a start-tag attribute and what it leaves as element content: a script literal (even
+// a tag-shaped one), a style rule, a comment, a doctype and a processing instruction
+// authorise nothing, while an attribute value containing '>' must not end its tag.
+func TestInjectNonce_RespectsElementContext(t *testing.T) {
+	const nonce = "abc123"
+	both := CSPConfig{NonceMode: NonceModeBoth}
+	for _, tc := range []struct {
+		name string
+		body string
+		csp  CSPConfig
+		want string
+	}{
+		{
+			name: "script literal",
+			body: `<script>const t = 'nonce="NONCE"';</script>`,
+			csp:  both,
+			want: `<script>const t = 'nonce="NONCE"';</script>`,
+		},
+		{
+			name: "tag-shaped script literal",
+			body: `<script>const t = '<link rel="stylesheet" nonce="NONCE">';</script>`,
+			csp:  both,
+			want: `<script>const t = '<link rel="stylesheet" nonce="NONCE">';</script>`,
+		},
+		{
+			name: "unterminated script",
+			body: `<script>nonce="NONCE"`,
+			csp:  both,
+			want: `<script>nonce="NONCE"`,
+		},
+		{
+			name: "style rule",
+			body: `<style>a[data-x='nonce="NONCE"']{}</style>`,
+			csp:  both,
+			want: `<style>a[data-x='nonce="NONCE"']{}</style>`,
+		},
+		{
+			name: "comment",
+			body: `<!-- nonce="NONCE" -->`,
+			csp:  both,
+			want: `<!-- nonce="NONCE" -->`,
+		},
+		{
+			name: "comment around a tag-shaped placeholder",
+			body: `<!-- <script nonce="NONCE"> -->`,
+			csp:  both,
+			want: `<!-- <script nonce="NONCE"> -->`,
+		},
+		{
+			name: "doctype",
+			body: `<!DOCTYPE html><script nonce="NONCE">x</script>`,
+			csp:  both,
+			want: `<!DOCTYPE html><script nonce="abc123">x</script>`,
+		},
+		{
+			name: "processing instruction",
+			body: `<?xml nonce="NONCE" ?><script nonce="NONCE">x</script>`,
+			csp:  both,
+			want: `<?xml nonce="NONCE" ?><script nonce="abc123">x</script>`,
+		},
+		{
+			name: "closing tag",
+			body: `</style>nonce="NONCE"`,
+			csp:  both,
+			want: `</style>nonce="NONCE"`,
+		},
+		{
+			name: "attribute value containing >",
+			body: `<script data-x="a > b" nonce="NONCE">x</script>`,
+			csp:  both,
+			want: `<script data-x="a > b" nonce="abc123">x</script>`,
+		},
+		{
+			name: "uppercase start tag",
+			body: `<SCRIPT nonce="NONCE">x</SCRIPT>`,
+			csp:  both,
+			want: `<SCRIPT nonce="abc123">x</SCRIPT>`,
+		},
+		{
+			name: "element no directive can authorise",
+			body: `<div nonce="NONCE">x</div>`,
+			csp:  both,
+			want: `<div >x</div>`,
+		},
+		{
+			name: "script mode keeps the nonce out of style and link",
+			body: `<script nonce="NONCE">a</script><style nonce="NONCE">b</style>` +
+				`<link rel="stylesheet" nonce="NONCE">`,
+			csp: CSPConfig{NonceMode: NonceModeScript},
+			want: `<script nonce="abc123">a</script><style >b</style>` +
+				`<link rel="stylesheet" >`,
+		},
+		{
+			name: "style mode covers link and skips script",
+			body: `<link rel="stylesheet" nonce="NONCE"><script nonce="NONCE">a</script>`,
+			csp:  CSPConfig{NonceMode: NonceModeStyle},
+			want: `<link rel="stylesheet" nonce="abc123"><script >a</script>`,
+		},
 	} {
-		if got := injectNonce(body, csp, "abc123"); got != body {
-			t.Errorf("mode %q rewrote element content: %q", csp.NonceMode, got)
-		}
-		if got := injectNonce(body, csp, ""); got != body {
-			t.Errorf("mode %q with no nonce rewrote element content: %q", csp.NonceMode, got)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := injectNonce(tc.body, tc.csp, nonce); got != tc.want {
+				t.Errorf("injectNonce() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -363,7 +452,7 @@ func TestServeRoot_NonceModePairsHeaderAndBody(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`<html><style nonce="NONCE">a{}</style><script nonce="NONCE" src="` +
-			srv.URL + `/app.js"></script></html>`))
+			srv.URL + `/app.js"></script><link rel="stylesheet" nonce="NONCE" href="/a.css"></html>`))
 	}))
 	defer srv.Close()
 
@@ -385,20 +474,21 @@ func TestServeRoot_NonceModePairsHeaderAndBody(t *testing.T) {
 			}
 			rule := rec.Header().Get("Content-Security-Policy")
 			body := rec.Body.String()
-			for _, tc := range []struct{ directive, element string }{
-				{"script-src", "script"},
-				{"style-src", "style"},
+			for _, tc := range []struct{ directive, element, marker string }{
+				{"script-src", "script", "<script nonce="},
+				{"style-src", "style", "<style nonce="},
+				{"style-src", "link", `<link rel="stylesheet" nonce=`},
 			} {
 				wantNonce := strings.Contains(directiveValue(rule, tc.directive), "'nonce-")
-				gotNonce := strings.Contains(body, "<"+tc.element+" nonce=")
+				gotNonce := strings.Contains(body, tc.marker)
 				if gotNonce != wantNonce {
 					t.Errorf("%s: markup nonce = %v, header nonce = %v\nheader: %q\nbody: %q",
 						tc.directive, gotNonce, wantNonce, rule, body)
 				}
 			}
-			for _, element := range []string{"script", "style"} {
-				if got := strings.Count(body, "<"+element+" nonce="); got > 1 {
-					t.Errorf("%s carries the nonce %d times: %q", element, got, body)
+			for _, element := range []string{"<script", "<style", `<link rel="stylesheet"`} {
+				if got := strings.Count(body, element); got > 1 {
+					t.Errorf("%s appears %d times: %q", element, got, body)
 				}
 			}
 		})

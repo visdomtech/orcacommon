@@ -27,48 +27,41 @@ var (
 	ManifestSrcAll = []string{"*", "data:", "blob:"}
 )
 
-// fallbackDefaultSrcs is the fallback default-src allow-list.
-var fallbackDefaultSrcs = []string{cspSelf}
-
-// fallbackFontSrcs is the fallback font-src allow-list: own-origin fonts only.
-// A font CDN must be declared.
-var fallbackFontSrcs = []string{cspSelf}
-
-// fallbackManifestSrcs is the fallback manifest-src allow-list.
-var fallbackManifestSrcs = []string{cspSelf}
-
-// fallbackScriptSrcs is the fallback script-src allow-list: own-origin files
-// only, plus the per-request nonce when NonceMode covers scripts. A script CDN
-// or third-party script must be declared.
-var fallbackScriptSrcs = []string{cspSelf}
-
-// fallbackConnectSrcs is the fallback connect-src allow-list: own origin only.
-// Every API, storage or identity-provider endpoint must be declared.
-var fallbackConnectSrcs = []string{cspSelf}
-
-// fallbackStyleSrcs is the fallback style-src allow-list: own-origin
-// stylesheets only. Inline styles are deliberately not allowed here — a shell
-// that injects <style> text must declare 'unsafe-inline' (with a NonceMode that
-// keeps the nonce out of style-src) or carry the nonce placeholder. Hashes are
-// not part of the fallback because they are only valid for the exact shell they
-// were computed from.
-var fallbackStyleSrcs = []string{cspSelf}
-
-// fallbackImgSrcs is the fallback img-src allow-list: own origin, plus the
-// data: and blob: origins the page's own script can mint for thumbnails, canvas
-// exports and PDF previews. Neither is a fact about an application, unlike a
-// CDN host.
-var fallbackImgSrcs = []string{cspSelf, "blob:", "data:"}
-
-// fallbackMediaSrcs is the fallback media-src allow-list.
-var fallbackMediaSrcs = []string{"'none'"}
-
-// fallbackObjectSrcs is the fallback object-src allow-list.
-var fallbackObjectSrcs = []string{"'none'"}
-
-// fallbackFrameSrcs is the fallback frame-src allow-list; an SPA that embeds
-// frames must declare them.
-var fallbackFrameSrcs = []string{"'none'"}
+// The fallbacks below apply only where the caller supplied no list. None of
+// them names another origin, an inline allowance, a shell-specific hash or a
+// wildcard: those are facts about an application, and a consumer that has them
+// declares them through CSPConfig.
+var (
+	// fallbackDefaultSrcs is the fallback default-src allow-list.
+	fallbackDefaultSrcs = []string{cspSelf}
+	// fallbackFontSrcs is the fallback font-src allow-list: a font CDN must be
+	// declared.
+	fallbackFontSrcs = []string{cspSelf}
+	// fallbackManifestSrcs is the fallback manifest-src allow-list.
+	fallbackManifestSrcs = []string{cspSelf}
+	// fallbackScriptSrcs is the fallback script-src allow-list, plus the
+	// per-request nonce when NonceMode covers scripts: a script CDN or
+	// third-party script must be declared.
+	fallbackScriptSrcs = []string{cspSelf}
+	// fallbackConnectSrcs is the fallback connect-src allow-list: every API,
+	// storage or identity-provider endpoint must be declared.
+	fallbackConnectSrcs = []string{cspSelf}
+	// fallbackStyleSrcs is the fallback style-src allow-list: a shell that
+	// injects <style> text must declare 'unsafe-inline' (with a NonceMode that
+	// keeps the nonce out of style-src) or carry the nonce placeholder.
+	fallbackStyleSrcs = []string{cspSelf}
+	// fallbackImgSrcs is the fallback img-src allow-list: own origin, plus the
+	// blob: and data: origins the page's own script can mint for thumbnails,
+	// canvas exports and PDF previews.
+	fallbackImgSrcs = []string{cspSelf, "blob:", "data:"}
+	// fallbackMediaSrcs is the fallback media-src allow-list.
+	fallbackMediaSrcs = []string{"'none'"}
+	// fallbackObjectSrcs is the fallback object-src allow-list.
+	fallbackObjectSrcs = []string{"'none'"}
+	// fallbackFrameSrcs is the fallback frame-src allow-list; an SPA that
+	// embeds frames must declare them.
+	fallbackFrameSrcs = []string{"'none'"}
+)
 
 // cspRule builds the Content-Security-Policy header value using the provided
 // CSPConfig sources (falling back to defaults) and an optional per-request nonce.

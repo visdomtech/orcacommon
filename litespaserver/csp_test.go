@@ -46,7 +46,7 @@ func TestCSPRule_FallbackDirectives(t *testing.T) {
 	for _, want := range []string{
 		"default-src 'self'",
 		"object-src 'none'",
-		"media-src 'none'",
+		"media-src 'self'",
 		"frame-src 'none'",
 		"img-src 'self' blob: data:",
 		"font-src 'self'",

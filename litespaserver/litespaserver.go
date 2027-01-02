@@ -112,7 +112,7 @@ type CSPConfig struct {
 	ManifestSrcs []string
 	// ImgSrcs is the img-src allow-list (fallback: 'self' blob: data:).
 	ImgSrcs []string
-	// MediaSrcs is the media-src allow-list (fallback: 'none').
+	// MediaSrcs is the media-src allow-list (fallback: 'self').
 	MediaSrcs []string
 	// ObjectSrcs is the object-src allow-list (fallback: 'none').
 	ObjectSrcs []string

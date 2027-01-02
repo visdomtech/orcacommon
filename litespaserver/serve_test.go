@@ -95,6 +95,19 @@ func TestServeRoot_InjectNonce_OnlyReplacesPlaceholder(t *testing.T) {
 	if !strings.Contains(got, "<!-- NONCE comment -->") {
 		t.Errorf("second NONCE occurrence was incorrectly replaced: %q", got)
 	}
+
+	// No nonce: the attribute is removed, not substituted with an empty value,
+	// because an unmatched nonce also disables 'unsafe-inline' for the element.
+	stripped := injectNonce(body, "")
+	if strings.Contains(stripped, `nonce=`) {
+		t.Errorf("placeholder attribute survived an empty nonce: %q", stripped)
+	}
+	if !strings.Contains(stripped, `<script  src="/app.js">`) {
+		t.Errorf("element was not preserved: %q", stripped)
+	}
+	if !strings.Contains(stripped, "<!-- NONCE comment -->") {
+		t.Errorf("second NONCE occurrence was incorrectly replaced: %q", stripped)
+	}
 }
 
 func TestServeRoot_IndexHTMLCachedPerVersion(t *testing.T) {
@@ -312,6 +325,14 @@ func TestServeRoot_CSPHeaderWithoutNonce(t *testing.T) {
 	}
 	if !strings.Contains(csp, "style-src 'self' 'unsafe-inline'") {
 		t.Errorf("style-src lost 'unsafe-inline': %q", csp)
+	}
+	// The shell's placeholder must not survive as an unauthorised nonce.
+	body := rec.Body.String()
+	if strings.Contains(body, `nonce=`) {
+		t.Errorf("body carries a nonce attribute: %q", body)
+	}
+	if !strings.Contains(body, `<script  src="https://cdn.example/app.js">`) {
+		t.Errorf("shell element was not preserved: %q", body)
 	}
 }
 

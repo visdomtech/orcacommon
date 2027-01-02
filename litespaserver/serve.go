@@ -204,12 +204,17 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// index.html: per-request nonce, version header, version-keyed cache.
-	nonce, err := generateNonce(nonceLength)
-	if err != nil {
-		slog.ErrorContext(ctx, "litespaserver: nonce generation failed", "err", err)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-		return
+	// index.html: per-request nonce (only when the policy carries one), version
+	// header, version-keyed cache.
+	nonce := ""
+	if s.usesNonce() {
+		var err error
+		nonce, err = generateNonce(nonceLength)
+		if err != nil {
+			slog.ErrorContext(ctx, "litespaserver: nonce generation failed", "err", err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
 	}
 	s.setBaseHeaders(w, nonce)
 	w.Header().Set("X-app-version", version)
@@ -302,11 +307,26 @@ func (s *Server) render(body, nonce string) string {
 	return injectNonce(body, nonce)
 }
 
+// usesNonce reports whether CSPConfig.NonceMode puts the per-request nonce into
+// at least one directive. Any unrecognised mode counts as "both", matching
+// cspRule.
+func (s *Server) usesNonce() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.csp.NonceMode != NonceModeNone
+}
+
 // injectNonce replaces every nonce="NONCE" attribute the SPA build emits with
 // the per-request nonce value. The shell can carry more than one such element
 // (a JSON data island and an inline bootstrap script), and both must pass
 // script-src/style-src; a bare "NONCE" token elsewhere is left untouched.
+// An empty nonce removes the attribute: the policy authorises no nonce, and an
+// element carrying a nonce that cannot match also loses 'unsafe-inline', so
+// leaving either form behind would block the shell.
 func injectNonce(body, nonce string) string {
+	if nonce == "" {
+		return strings.ReplaceAll(body, `nonce="NONCE"`, "")
+	}
 	return strings.ReplaceAll(body, `nonce="NONCE"`, `nonce="`+nonce+`"`)
 }
 

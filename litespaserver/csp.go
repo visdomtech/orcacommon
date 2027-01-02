@@ -54,8 +54,9 @@ var (
 	// blob: and data: origins the page's own script can mint for thumbnails,
 	// canvas exports and PDF previews.
 	fallbackImgSrcs = []string{cspSelf, "blob:", "data:"}
-	// fallbackMediaSrcs is the fallback media-src allow-list.
-	fallbackMediaSrcs = []string{"'none'"}
+	// fallbackMediaSrcs is the fallback media-src allow-list: own origin, so a
+	// shell can play media it serves itself. A media CDN must be declared.
+	fallbackMediaSrcs = []string{cspSelf}
 	// fallbackObjectSrcs is the fallback object-src allow-list.
 	fallbackObjectSrcs = []string{"'none'"}
 	// fallbackFrameSrcs is the fallback frame-src allow-list; an SPA that

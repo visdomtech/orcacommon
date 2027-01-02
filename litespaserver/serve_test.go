@@ -110,6 +110,25 @@ func TestServeRoot_InjectNonce_OnlyReplacesPlaceholder(t *testing.T) {
 	}
 }
 
+// TestInjectNonce_LeavesElementContentAlone covers the placeholder shape inside
+// element content: a script literal or comment authorises nothing, so rewriting
+// it there would corrupt the document rather than widen the policy.
+func TestInjectNonce_LeavesElementContentAlone(t *testing.T) {
+	body := `<script>const t = 'nonce="NONCE"';</script><!-- nonce="NONCE" -->`
+	for _, csp := range []CSPConfig{
+		{NonceMode: NonceModeBoth},
+		{NonceMode: NonceModeStyle},
+		{NonceMode: NonceModeNone},
+	} {
+		if got := injectNonce(body, csp, "abc123"); got != body {
+			t.Errorf("mode %q rewrote element content: %q", csp.NonceMode, got)
+		}
+		if got := injectNonce(body, csp, ""); got != body {
+			t.Errorf("mode %q with no nonce rewrote element content: %q", csp.NonceMode, got)
+		}
+	}
+}
+
 func TestServeRoot_IndexHTMLCachedPerVersion(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

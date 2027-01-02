@@ -343,9 +343,9 @@ const noncePlaceholder = `nonce="NONCE"`
 // receives the live value. Substituting everywhere would block an element in the
 // directive the mode excludes and, because a nonce knocks 'unsafe-inline' out of
 // that directive, leave it with no fallback either. With no nonce at all the
-// attribute is removed for the same reason, and an attribute outside a start tag
-// or on an element no directive can authorise is removed too. A bare "NONCE"
-// token elsewhere in the document is left untouched.
+// attribute is removed for the same reason. A placeholder that is element content
+// rather than a start-tag attribute (a script literal, a comment) is left
+// untouched — it authorises nothing.
 func injectNonce(body string, csp CSPConfig, nonce string) string {
 	if !strings.Contains(body, noncePlaceholder) {
 		return body
@@ -361,25 +361,36 @@ func injectNonce(body string, csp CSPConfig, nonce string) string {
 		}
 		start := prev + rel
 		b.WriteString(body[prev:start])
-		if nonce != "" && csp.nonceCovers(elementAt(body, start)) {
+		elem, isAttr := elementAt(body, start)
+		switch {
+		case !isAttr:
+			b.WriteString(noncePlaceholder)
+		case nonce != "" && csp.nonceCovers(elem):
 			b.WriteString(`nonce="` + nonce + `"`)
 		}
 		prev = start + len(noncePlaceholder)
 	}
 }
 
-// elementAt returns the lower-cased name of the start tag that contains the
-// attribute at pos, or "" when pos is not inside a start tag.
-func elementAt(body string, pos int) string {
+// elementAt reports the lower-cased name of the start tag the attribute at pos
+// belongs to, and whether pos is inside a start tag at all. A '>' between the tag
+// start and pos means the tag already closed, and a '<!' or '<?' opener marks a
+// comment, doctype or processing instruction: in both cases the placeholder is
+// document content — a script literal, a comment — and must be left untouched.
+func elementAt(body string, pos int) (string, bool) {
 	open := strings.LastIndexByte(body[:pos], '<')
-	if open < 0 {
-		return ""
+	if open < 0 || strings.ContainsRune(body[open:pos], '>') {
+		return "", false
 	}
-	name := body[open+1:]
+	rest := body[open+1:]
+	if rest == "" || rest[0] == '!' || rest[0] == '?' {
+		return "", false
+	}
+	name := rest
 	if end := strings.IndexAny(name, " \t\r\n/>"); end >= 0 {
 		name = name[:end]
 	}
-	return strings.ToLower(name)
+	return strings.ToLower(name), true
 }
 
 // PublicAuthHandler returns the ephemeral token issuance handler

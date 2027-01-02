@@ -33,24 +33,24 @@ var (
 	ManifestSrcAll = []string{"*", "data:", "blob:"}
 )
 
-// defaultFontSrcs is the fallback font-src allow-list.
-var defaultFontSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
+// fallbackFontSrcs is the fallback font-src allow-list.
+var fallbackFontSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
 
-// defaultManifestSrcs is the fallback manifest-src allow-list.
-var defaultManifestSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
+// fallbackManifestSrcs is the fallback manifest-src allow-list.
+var fallbackManifestSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
 
-// defaultScriptSrcs is the fallback script-src allow-list.
-var defaultScriptSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts, cspGoogleAPIs}
+// fallbackScriptSrcs is the fallback script-src allow-list.
+var fallbackScriptSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts, cspGoogleAPIs}
 
-// defaultConnectSrcs is the fallback connect-src allow-list.
-var defaultConnectSrcs = []string{
+// fallbackConnectSrcs is the fallback connect-src allow-list.
+var fallbackConnectSrcs = []string{
 	cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts, cspGoogleAPIs,
 	cspGoogleStorage, cspDoublefinAll,
 }
 
-// defaultStyleSrcs is the fallback style-src allow-list (excluding the nonce,
+// fallbackStyleSrcs is the fallback style-src allow-list (excluding the nonce,
 // which is injected per-request).
-var defaultStyleSrcs = []string{
+var fallbackStyleSrcs = []string{
 	"'unsafe-hashes'",
 	cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts,
 	"'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='",
@@ -67,20 +67,20 @@ var defaultStyleSrcs = []string{
 	"'sha256-ByOXYIXIkfNC3flUR/HoxR4Ak0pjOEF1q8XmtuIa6po='",
 }
 
-// defaultDefaultSrcs is the fallback default-src allow-list.
-var defaultDefaultSrcs = []string{cspSelf}
+// fallbackDefaultSrcs is the fallback default-src allow-list.
+var fallbackDefaultSrcs = []string{cspSelf}
 
-// defaultImgSrcs is the fallback img-src allow-list.
-var defaultImgSrcs = []string{"*", "blob:", "data:"}
+// fallbackImgSrcs is the fallback img-src allow-list.
+var fallbackImgSrcs = []string{"*", "blob:", "data:"}
 
-// defaultMediaSrcs is the fallback media-src allow-list.
-var defaultMediaSrcs = []string{"'none'"}
+// fallbackMediaSrcs is the fallback media-src allow-list.
+var fallbackMediaSrcs = []string{"'none'"}
 
-// defaultObjectSrcs is the fallback object-src allow-list.
-var defaultObjectSrcs = []string{"blob:"}
+// fallbackObjectSrcs is the fallback object-src allow-list.
+var fallbackObjectSrcs = []string{"blob:"}
 
-// defaultFrameSrcs is the fallback frame-src allow-list.
-var defaultFrameSrcs = []string{"*"}
+// fallbackFrameSrcs is the fallback frame-src allow-list.
+var fallbackFrameSrcs = []string{"*"}
 
 // cspRule builds the Content-Security-Policy header value using the provided
 // CSPConfig sources (falling back to defaults) and an optional per-request nonce.
@@ -88,8 +88,8 @@ var defaultFrameSrcs = []string{"*"}
 // directive the mode excludes, because a nonce makes 'unsafe-inline'
 // ineffective in that directive (CSP3).
 func cspRule(csp CSPConfig, nonce string) string {
-	styleSrc := strings.Join(orDefault(csp.StyleSrcs, defaultStyleSrcs), " ")
-	scriptSrc := strings.Join(orDefault(csp.ScriptSrcs, defaultScriptSrcs), " ")
+	styleSrc := strings.Join(orDefault(csp.StyleSrcs, fallbackStyleSrcs), " ")
+	scriptSrc := strings.Join(orDefault(csp.ScriptSrcs, fallbackScriptSrcs), " ")
 	if nonce != "" {
 		// The same nonce authorizes the inline style and script elements the
 		// SPA shell uses to apply configuration before first paint.
@@ -103,15 +103,15 @@ func cspRule(csp CSPConfig, nonce string) string {
 	}
 
 	directives := []string{
-		"default-src " + strings.Join(orDefault(csp.DefaultSrcs, defaultDefaultSrcs), " "),
-		"object-src " + strings.Join(orDefault(csp.ObjectSrcs, defaultObjectSrcs), " "),
-		"font-src " + strings.Join(orDefault(csp.FontSrcs, defaultFontSrcs), " "),
-		"manifest-src " + strings.Join(orDefault(csp.ManifestSrcs, defaultManifestSrcs), " "),
+		"default-src " + strings.Join(orDefault(csp.DefaultSrcs, fallbackDefaultSrcs), " "),
+		"object-src " + strings.Join(orDefault(csp.ObjectSrcs, fallbackObjectSrcs), " "),
+		"font-src " + strings.Join(orDefault(csp.FontSrcs, fallbackFontSrcs), " "),
+		"manifest-src " + strings.Join(orDefault(csp.ManifestSrcs, fallbackManifestSrcs), " "),
 		"script-src " + scriptSrc,
-		"media-src " + strings.Join(orDefault(csp.MediaSrcs, defaultMediaSrcs), " "),
-		"connect-src " + strings.Join(orDefault(csp.ConnectSrcs, defaultConnectSrcs), " "),
-		"frame-src " + strings.Join(orDefault(csp.FrameSrcs, defaultFrameSrcs), " "),
-		"img-src " + strings.Join(orDefault(csp.ImgSrcs, defaultImgSrcs), " "),
+		"media-src " + strings.Join(orDefault(csp.MediaSrcs, fallbackMediaSrcs), " "),
+		"connect-src " + strings.Join(orDefault(csp.ConnectSrcs, fallbackConnectSrcs), " "),
+		"frame-src " + strings.Join(orDefault(csp.FrameSrcs, fallbackFrameSrcs), " "),
+		"img-src " + strings.Join(orDefault(csp.ImgSrcs, fallbackImgSrcs), " "),
 		"style-src " + styleSrc,
 	}
 	for _, d := range []struct {

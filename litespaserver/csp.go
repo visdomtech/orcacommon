@@ -67,37 +67,64 @@ var defaultStyleSrcs = []string{
 	"'sha256-ByOXYIXIkfNC3flUR/HoxR4Ak0pjOEF1q8XmtuIa6po='",
 }
 
+// defaultDefaultSrcs is the fallback default-src allow-list.
+var defaultDefaultSrcs = []string{cspSelf}
+
+// defaultImgSrcs is the fallback img-src allow-list.
+var defaultImgSrcs = []string{"*", "blob:", "data:"}
+
+// defaultMediaSrcs is the fallback media-src allow-list.
+var defaultMediaSrcs = []string{"'none'"}
+
+// defaultObjectSrcs is the fallback object-src allow-list.
+var defaultObjectSrcs = []string{"blob:"}
+
+// defaultFrameSrcs is the fallback frame-src allow-list.
+var defaultFrameSrcs = []string{"*"}
+
 // cspRule builds the Content-Security-Policy header value using the provided
 // CSPConfig sources (falling back to defaults) and an optional per-request nonce.
-// When nonce is non-empty it is appended to both script-src and style-src as
-// 'nonce-<nonce>'.
+// The nonce is appended per CSPConfig.NonceMode; it is never added to a
+// directive the mode excludes, because a nonce makes 'unsafe-inline'
+// ineffective in that directive (CSP3).
 func cspRule(csp CSPConfig, nonce string) string {
-	fontSrcs := orDefault(csp.FontSrcs, defaultFontSrcs)
-	manifestSrcs := orDefault(csp.ManifestSrcs, defaultManifestSrcs)
-	scriptSrcs := orDefault(csp.ScriptSrcs, defaultScriptSrcs)
-	connectSrcs := orDefault(csp.ConnectSrcs, defaultConnectSrcs)
-	styleSrcs := orDefault(csp.StyleSrcs, defaultStyleSrcs)
-
-	styleSrc := strings.Join(styleSrcs, " ")
-	scriptSrc := strings.Join(scriptSrcs, " ")
+	styleSrc := strings.Join(orDefault(csp.StyleSrcs, defaultStyleSrcs), " ")
+	scriptSrc := strings.Join(orDefault(csp.ScriptSrcs, defaultScriptSrcs), " ")
 	if nonce != "" {
 		// The same nonce authorizes the inline style and script elements the
 		// SPA shell uses to apply configuration before first paint.
-		styleSrc += " 'nonce-" + nonce + "'"
-		scriptSrc += " 'nonce-" + nonce + "'"
+		nonceSrc := " 'nonce-" + nonce + "'"
+		if csp.NonceMode != NonceModeStyle && csp.NonceMode != NonceModeNone {
+			scriptSrc += nonceSrc
+		}
+		if csp.NonceMode != NonceModeScript && csp.NonceMode != NonceModeNone {
+			styleSrc += nonceSrc
+		}
 	}
 
 	directives := []string{
-		"default-src 'self'",
-		"object-src blob:",
-		"font-src " + strings.Join(fontSrcs, " "),
-		"manifest-src " + strings.Join(manifestSrcs, " "),
+		"default-src " + strings.Join(orDefault(csp.DefaultSrcs, defaultDefaultSrcs), " "),
+		"object-src " + strings.Join(orDefault(csp.ObjectSrcs, defaultObjectSrcs), " "),
+		"font-src " + strings.Join(orDefault(csp.FontSrcs, defaultFontSrcs), " "),
+		"manifest-src " + strings.Join(orDefault(csp.ManifestSrcs, defaultManifestSrcs), " "),
 		"script-src " + scriptSrc,
-		"media-src 'none'",
-		"connect-src " + strings.Join(connectSrcs, " "),
-		"frame-src *",
-		"img-src * blob: data:",
+		"media-src " + strings.Join(orDefault(csp.MediaSrcs, defaultMediaSrcs), " "),
+		"connect-src " + strings.Join(orDefault(csp.ConnectSrcs, defaultConnectSrcs), " "),
+		"frame-src " + strings.Join(orDefault(csp.FrameSrcs, defaultFrameSrcs), " "),
+		"img-src " + strings.Join(orDefault(csp.ImgSrcs, defaultImgSrcs), " "),
 		"style-src " + styleSrc,
+	}
+	for _, d := range []struct {
+		name string
+		srcs []string
+	}{
+		{"base-uri", csp.BaseURIs},
+		{"form-action", csp.FormActions},
+		{"frame-ancestors", csp.FrameAncestors},
+	} {
+		if len(d.srcs) > 0 {
+			directives = append(directives, d.name+" "+strings.Join(d.srcs, " "))
+		}
 	}
 	return strings.Join(directives, "; ")
 }
@@ -121,31 +148,39 @@ func cspConfigKey(frontendName string) string {
 }
 
 // Normalize replaces nil source slices with empty slices so JSON marshalling
-// emits [] instead of null for each directive.
+// emits [] instead of null for each directive, and replaces the empty NonceMode
+// with its explicit default so a persisted config states it.
 func (c CSPConfig) Normalize() CSPConfig {
-	if c.FontSrcs == nil {
-		c.FontSrcs = []string{}
+	for _, srcs := range []*[]string{
+		&c.DefaultSrcs, &c.FontSrcs, &c.ScriptSrcs, &c.ConnectSrcs, &c.StyleSrcs,
+		&c.ManifestSrcs, &c.ImgSrcs, &c.MediaSrcs, &c.ObjectSrcs, &c.FrameSrcs,
+		&c.BaseURIs, &c.FormActions, &c.FrameAncestors,
+	} {
+		if *srcs == nil {
+			*srcs = []string{}
+		}
 	}
-	if c.ScriptSrcs == nil {
-		c.ScriptSrcs = []string{}
-	}
-	if c.ConnectSrcs == nil {
-		c.ConnectSrcs = []string{}
-	}
-	if c.StyleSrcs == nil {
-		c.StyleSrcs = []string{}
-	}
-	if c.ManifestSrcs == nil {
-		c.ManifestSrcs = []string{}
+	if c.NonceMode == "" {
+		c.NonceMode = NonceModeBoth
 	}
 	return c
 }
 
-// Validate checks that CSP source values do not contain characters that could
-// break out of a directive (semicolon, comma, whitespace, control separators)
-// or be empty. Spaces are rejected because sources are space-joined.
+// Validate checks that the nonce mode is known and that CSP source values do not
+// contain characters that could break out of a directive (semicolon, comma,
+// whitespace, control separators) or be empty. Spaces are rejected because
+// sources are space-joined.
 func (c CSPConfig) Validate() error {
-	for _, srcs := range [][]string{c.FontSrcs, c.ScriptSrcs, c.ConnectSrcs, c.StyleSrcs, c.ManifestSrcs} {
+	switch c.NonceMode {
+	case "", NonceModeBoth, NonceModeScript, NonceModeStyle, NonceModeNone:
+	default:
+		return fmt.Errorf("invalid CSP nonce mode: %q", c.NonceMode)
+	}
+	for _, srcs := range [][]string{
+		c.DefaultSrcs, c.FontSrcs, c.ScriptSrcs, c.ConnectSrcs, c.StyleSrcs,
+		c.ManifestSrcs, c.ImgSrcs, c.MediaSrcs, c.ObjectSrcs, c.FrameSrcs,
+		c.BaseURIs, c.FormActions, c.FrameAncestors,
+	} {
 		for _, src := range srcs {
 			if src == "" {
 				return fmt.Errorf("empty CSP source value")

@@ -39,6 +39,112 @@ func TestCSPRule_NoNonce(t *testing.T) {
 	}
 }
 
+// TestCSPRule_DefaultDirectivesUnchanged pins the header an existing consumer
+// gets from a zero-valued CSPConfig: the same ten directives, the previously
+// hardcoded ones included, and no directive the config did not opt into.
+func TestCSPRule_DefaultDirectivesUnchanged(t *testing.T) {
+	rule := cspRule(CSPConfig{}, "abc123")
+	for _, want := range []string{
+		"default-src 'self'",
+		"object-src blob:",
+		"media-src 'none'",
+		"frame-src *",
+		"img-src * blob: data:",
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("default rule missing %q\nfull: %q", want, rule)
+		}
+	}
+	for _, unwanted := range []string{"base-uri", "form-action", "frame-ancestors"} {
+		if strings.Contains(rule, unwanted) {
+			t.Errorf("unset %s must not be emitted, got: %q", unwanted, rule)
+		}
+	}
+	if got := strings.Count(rule, "; ") + 1; got != 10 {
+		t.Errorf("directive count = %d, want 10\nfull: %q", got, rule)
+	}
+}
+
+func TestCSPRule_NonceModes(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		mode                    NonceMode
+		scriptNonce, styleNonce bool
+	}{
+		{"zero value", "", true, true},
+		{"both", NonceModeBoth, true, true},
+		{"script", NonceModeScript, true, false},
+		{"style", NonceModeStyle, false, true},
+		{"none", NonceModeNone, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := cspRule(CSPConfig{NonceMode: tc.mode}, "abc123")
+			if got := strings.Contains(directiveValue(rule, "script-src"), "'nonce-abc123'"); got != tc.scriptNonce {
+				t.Errorf("script-src nonce = %v, want %v\nfull: %q", got, tc.scriptNonce, rule)
+			}
+			if got := strings.Contains(directiveValue(rule, "style-src"), "'nonce-abc123'"); got != tc.styleNonce {
+				t.Errorf("style-src nonce = %v, want %v\nfull: %q", got, tc.styleNonce, rule)
+			}
+		})
+	}
+}
+
+// TestCSPRule_NonceNoneKeepsUnsafeInline covers the runtime CSS-in-JS case: a
+// nonce would knock 'unsafe-inline' out of style-src, so with NonceModeNone the
+// nonce must stay out of the header while the source list survives intact.
+func TestCSPRule_NonceNoneKeepsUnsafeInline(t *testing.T) {
+	csp := CSPConfig{
+		NonceMode:  NonceModeNone,
+		StyleSrcs:  []string{"'self'", "'unsafe-inline'"},
+		ScriptSrcs: []string{"'self'"},
+	}
+	rule := cspRule(csp, "abc123")
+	if got := directiveValue(rule, "style-src"); got != "style-src 'self' 'unsafe-inline'" {
+		t.Errorf("style-src = %q, want %q", got, "style-src 'self' 'unsafe-inline'")
+	}
+	if strings.Contains(rule, "nonce-") {
+		t.Errorf("did not expect a nonce, got: %q", rule)
+	}
+}
+
+func TestCSPRule_OverrideDirectives(t *testing.T) {
+	csp := CSPConfig{
+		DefaultSrcs:    []string{"'none'"},
+		ImgSrcs:        []string{"'self'", "data:"},
+		MediaSrcs:      []string{"'self'"},
+		ObjectSrcs:     []string{"'none'"},
+		FrameSrcs:      []string{"'self'"},
+		BaseURIs:       []string{"'self'"},
+		FormActions:    []string{"'self'"},
+		FrameAncestors: []string{"'self'"},
+	}
+	rule := cspRule(csp, "")
+	for _, want := range []string{
+		"default-src 'none'",
+		"img-src 'self' data:",
+		"media-src 'self'",
+		"object-src 'none'",
+		"frame-src 'self'",
+		"base-uri 'self'",
+		"form-action 'self'",
+		"frame-ancestors 'self'",
+	} {
+		if !strings.Contains(rule, want) {
+			t.Errorf("override missing %q\nfull: %q", want, rule)
+		}
+	}
+}
+
+// directiveValue returns the "name value" token of a built policy, or "".
+func directiveValue(rule, name string) string {
+	for _, d := range strings.Split(rule, "; ") {
+		if strings.HasPrefix(d, name+" ") {
+			return d
+		}
+	}
+	return ""
+}
+
 func TestGenerateNonce(t *testing.T) {
 	n1, err := generateNonce(nonceLength)
 	if err != nil {
@@ -64,15 +170,41 @@ func TestGenerateNonce(t *testing.T) {
 
 func TestCSPConfigNormalizeAndValidate(t *testing.T) {
 	n := (CSPConfig{}).Normalize()
-	if n.FontSrcs == nil || n.ScriptSrcs == nil || n.ConnectSrcs == nil || n.StyleSrcs == nil || n.ManifestSrcs == nil {
-		t.Fatal("Normalize must replace nil slices with empty slices")
+	for name, srcs := range map[string][]string{
+		"DefaultSrcs": n.DefaultSrcs, "FontSrcs": n.FontSrcs, "ScriptSrcs": n.ScriptSrcs,
+		"ConnectSrcs": n.ConnectSrcs, "StyleSrcs": n.StyleSrcs, "ManifestSrcs": n.ManifestSrcs,
+		"ImgSrcs": n.ImgSrcs, "MediaSrcs": n.MediaSrcs, "ObjectSrcs": n.ObjectSrcs,
+		"FrameSrcs": n.FrameSrcs, "BaseURIs": n.BaseURIs, "FormActions": n.FormActions,
+		"FrameAncestors": n.FrameAncestors,
+	} {
+		if srcs == nil {
+			t.Errorf("Normalize must replace nil %s with an empty slice", name)
+		}
+	}
+	if n.NonceMode != NonceModeBoth {
+		t.Errorf("Normalize NonceMode = %q, want %q", n.NonceMode, NonceModeBoth)
 	}
 	if err := n.Validate(); err != nil {
 		t.Fatalf("empty slices should validate: %v", err)
 	}
+	for _, mode := range []NonceMode{"", NonceModeBoth, NonceModeScript, NonceModeStyle, NonceModeNone} {
+		if err := (CSPConfig{NonceMode: mode}).Validate(); err != nil {
+			t.Errorf("Validate(NonceMode=%q) rejected a known mode: %v", mode, err)
+		}
+	}
+	if err := (CSPConfig{NonceMode: "script-and-style"}).Validate(); err == nil {
+		t.Error("Validate accepted an unknown nonce mode")
+	}
 	for _, bad := range []string{"", "a;b", "a,b", "a b", "a\nb"} {
-		if err := (CSPConfig{ScriptSrcs: []string{bad}}).Validate(); err == nil {
-			t.Errorf("Validate(%q) expected error", bad)
+		for name, csp := range map[string]CSPConfig{
+			"ScriptSrcs":     {ScriptSrcs: []string{bad}},
+			"DefaultSrcs":    {DefaultSrcs: []string{bad}},
+			"ImgSrcs":        {ImgSrcs: []string{bad}},
+			"FrameAncestors": {FrameAncestors: []string{bad}},
+		} {
+			if err := csp.Validate(); err == nil {
+				t.Errorf("Validate(%s=%q) expected error", name, bad)
+			}
 		}
 	}
 	if err := (CSPConfig{ScriptSrcs: []string{"'self'", "https://cdn.example.com"}}).Validate(); err != nil {

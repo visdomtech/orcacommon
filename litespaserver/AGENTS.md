@@ -59,15 +59,15 @@ Fetches `{cdn}/{version}/index.html` from the CDN. Validates: 2xx status AND res
 Serves an allow-list of static files. Paths support exact matches, single-segment globs (`/assets/*`), and recursive globs (`/assets/**`) via `doublestar`. Bounded in-memory cache (capacity 16, arbitrary eviction when at capacity), singleflight-guarded CDN fetches.
 
 ### CSP (`csp.go`)
-Builds the `Content-Security-Policy` header from `CSPConfig` allow-lists. Falls back to built-in defaults. The per-request nonce is appended to both `script-src` and `style-src`. Nonce generated from `crypto/rand` (alphanumeric, length 12). A nonce makes `'unsafe-inline'` in the same directive ineffective (CSP3), so inline scripts and styles must carry the placeholder.
+Builds the `Content-Security-Policy` header from `CSPConfig` allow-lists — one list per directive, falling back to built-in defaults. `DefaultSrcs`, `ObjectSrcs`, `MediaSrcs`, `FrameSrcs` and `ImgSrcs` have defaults; `BaseURIs`, `FormActions` and `FrameAncestors` are emitted only when set, so consumers that leave them alone keep the header they had before those fields existed. Nonce generated from `crypto/rand` (alphanumeric, length 12).
 
-`CSPConfig` also supports `Disable` (omit CSP header entirely) and `DisableAppendNonce` (omit the per-request nonce; the policy is built around it, so the header is omitted entirely).
+`CSPConfig.NonceMode` selects where the per-request nonce is appended: `both` (zero value, `script-src` + `style-src`), `script`, `style`, or `none` (header still served, no nonce anywhere). Use `script` or `none` for a runtime CSS-in-JS app such as antd/cssinjs: a nonce makes `'unsafe-inline'` ineffective in the directive it lands in (CSP3), it can never authorise style attributes, and it does not cover CSSOM insertions. `Disable` omits the header entirely.
 
-`CSPConfig.Normalize()` converts nil source slices to empty slices and `CSPConfig.Validate()` rejects empty sources or directive/header-breaking characters. `LoadCSPConfig(ctx, pool, frontendName)` and `SaveCSPConfig(ctx, pool, frontendName, cfg)` persist `CSPConfig` JSON in `litespa_settings` under `frontend.csp_config` (or `frontend.csp_config.<frontendName>` for non-empty names).
+`CSPConfig.Normalize()` converts nil source slices to empty slices and turns the empty `NonceMode` into `both`; `CSPConfig.Validate()` rejects unknown nonce modes, empty sources, and directive/header-breaking characters. `LoadCSPConfig(ctx, pool, frontendName)` and `SaveCSPConfig(ctx, pool, frontendName, cfg)` persist `CSPConfig` JSON in `litespa_settings` under `frontend.csp_config` (or `frontend.csp_config.<frontendName>` for non-empty names).
 
 CDN fetches (`fetcher.go`, `static.go`) default to a shared `http.Client` with a 10-second timeout when no client is injected, and cap response reads at 4 MiB via `utils.ReadBounded`.
 
-> **SPA build contract:** The frontend build must emit a `nonce="NONCE"` attribute on every inline `<style>` and `<script>` in the shell. The server replaces every occurrence per request, and the double-quoted form is load-bearing for anything that executes: a missing attribute, `nonce='NONCE'`, or `nonce=NONCE` leaves that element outside the policy, with no `'unsafe-inline'` to fall back on.
+> **SPA build contract:** When `NonceMode` covers scripts or styles, the frontend build must emit a `nonce="NONCE"` attribute on every inline `<script>`/`<style>` in the shell that the nonce is meant to authorise. The server replaces every occurrence per request, and the double-quoted form is load-bearing for anything that executes: a missing attribute, `nonce='NONCE'`, or `nonce=NONCE` leaves that element outside the policy and, because a matched nonce knocks `'unsafe-inline'` out of its directive, with no fallback.
 
 ## Configuration
 

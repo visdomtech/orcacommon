@@ -257,7 +257,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 }
 
 // setBaseHeaders applies the no-store + security + CSP headers. A non-empty
-// nonce is woven into the CSP script-src and style-src.
+// nonce is woven into the CSP directives selected by CSPConfig.NonceMode.
 func (s *Server) setBaseHeaders(w http.ResponseWriter, nonce string) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store, max-age=0")
@@ -268,7 +268,7 @@ func (s *Server) setBaseHeaders(w http.ResponseWriter, nonce string) {
 	s.mu.Lock()
 	csp := s.csp
 	s.mu.Unlock()
-	if !csp.Disable && !csp.DisableAppendNonce {
+	if !csp.Disable {
 		h.Set("Content-Security-Policy", cspRule(csp, nonce))
 	}
 }

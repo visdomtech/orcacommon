@@ -288,6 +288,33 @@ func TestServeRoot_EmbeddedFS_IndexHTML(t *testing.T) {
 	}
 }
 
+// TestServeRoot_CSPHeaderWithoutNonce pins the point of NonceModeNone: the
+// policy is still served, it just carries no nonce.
+func TestServeRoot_CSPHeaderWithoutNonce(t *testing.T) {
+	s := newEmbeddedTestServer(testEmbeddedFS)
+	s.csp = CSPConfig{
+		NonceMode: NonceModeNone,
+		StyleSrcs: []string{"'self'", "'unsafe-inline'"},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept", "text/html")
+	rec := httptest.NewRecorder()
+
+	s.ServeRoot(rec, req)
+
+	csp := rec.Header().Get("Content-Security-Policy")
+	if csp == "" {
+		t.Fatal("CSP header was not served")
+	}
+	if strings.Contains(csp, "nonce-") {
+		t.Errorf("CSP header carries a nonce: %q", csp)
+	}
+	if !strings.Contains(csp, "style-src 'self' 'unsafe-inline'") {
+		t.Errorf("style-src lost 'unsafe-inline': %q", csp)
+	}
+}
+
 func TestServeRoot_EmbeddedFS_StaticFileGlobPattern(t *testing.T) {
 	s := newEmbeddedTestServerWithPatterns(testEmbeddedFS, []string{"/assets/*"})
 
@@ -380,12 +407,12 @@ func TestServeRoot_PublicAuth_GuestCookieSet(t *testing.T) {
 
 	gm := ephemeralauth.GuestSession([]byte("test-signing-key-for-litespa-test"))
 	s := &Server{
-		cdn:      "https://cdn.example",
-		embedded: sub,
-		csp:      CSPConfig{},
-		manager:  &Manager{cdn: "https://cdn.example", provider: &staticProvider{v: "embedded"}},
-		static:   newStaticRetriever(nil, nil),
-		fetcher:  newFetcher(nil),
+		cdn:        "https://cdn.example",
+		embedded:   sub,
+		csp:        CSPConfig{},
+		manager:    &Manager{cdn: "https://cdn.example", provider: &staticProvider{v: "embedded"}},
+		static:     newStaticRetriever(nil, nil),
+		fetcher:    newFetcher(nil),
 		indexCache: make(map[string]string),
 		// Wire guest middleware and its cached wrapper.
 		guestMiddleware: gm,
@@ -453,10 +480,10 @@ func TestServeRoot_NoPublicAuth_NoGuestCookie(t *testing.T) {
 
 func TestPublicAuthMiddleware_RequiredScopes(t *testing.T) {
 	cfg := &ephemeralauth.Config{
-		SigningKey:     "test-key-for-scope-enforcement!!",
+		SigningKey:      "test-key-for-scope-enforcement!!",
 		TokenTTLSeconds: 120,
-		Scopes:         []string{"public:read"},
-		RequiredScopes: []string{"public:read"},
+		Scopes:          []string{"public:read"},
+		RequiredScopes:  []string{"public:read"},
 	}
 	issuer := cfg.Issuer()
 	s := &Server{

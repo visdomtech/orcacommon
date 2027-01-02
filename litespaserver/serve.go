@@ -66,10 +66,15 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, cfg Config) *Server {
 	} else {
 		slog.InfoContext(ctx, "litespaserver: using custom version manager")
 	}
+	csp, dropped := cfg.CSP.sanitize()
+	if dropped > 0 {
+		slog.WarnContext(ctx, "litespaserver: Config.CSP dropped directive-breaking source values",
+			"dropped", dropped)
+	}
 	s := &Server{
 		cdn:            cfg.CDNPrefix,
 		embedded:       embedded,
-		csp:            cfg.CSP,
+		csp:            csp,
 		manager:        manager,
 		static:         newStaticRetriever(nil, cfg.StaticPaths),
 		fetcher:        newFetcher(nil),
@@ -131,8 +136,14 @@ func (s *Server) RefreshVersion(ctx context.Context) {
 func (s *Server) Manager() VersionManager { return s.manager }
 
 // SetCSP replaces the active CSP configuration and flushes the page cache
-// so the next request uses the new policy. Safe for concurrent use.
+// so the next request uses the new policy. Safe for concurrent use. Source
+// values that would break out of their directive are dropped, so a malformed
+// config narrows the policy instead of extending it.
 func (s *Server) SetCSP(cfg CSPConfig) {
+	cfg, dropped := cfg.sanitize()
+	if dropped > 0 {
+		slog.Warn("litespaserver: SetCSP dropped directive-breaking source values", "dropped", dropped)
+	}
 	s.mu.Lock()
 	s.csp = cfg
 	s.mu.Unlock()
@@ -171,6 +182,10 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Snapshot the policy once: the header and the body of this response must be
+	// built from the same config even if SetCSP lands mid-request.
+	csp := s.cspSnapshot()
+
 	version := s.manager.Version(ctx)
 	reqPath := r.URL.Path
 	ext := path.Ext(reqPath)
@@ -180,7 +195,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 		if s.embedded != nil {
 			fsPath := strings.TrimPrefix(reqPath, "/")
 			if data, err := fs.ReadFile(s.embedded, fsPath); err == nil {
-				s.setBaseHeaders(w, "")
+				s.setBaseHeaders(w, csp, "")
 				if ct := mime.TypeByExtension(filepath.Ext(fsPath)); ct != "" {
 					w.Header().Set("Content-Type", ct)
 				}
@@ -194,12 +209,12 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 			return
 		}
-		s.setBaseHeaders(w, "")
+		s.setBaseHeaders(w, csp, "")
 		_, _ = w.Write([]byte(body))
 		return
 	}
 	if ext != "" {
-		s.setBaseHeaders(w, "")
+		s.setBaseHeaders(w, csp, "")
 		http.NotFound(w, r)
 		return
 	}
@@ -207,7 +222,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 	// index.html: per-request nonce (only when the policy carries one), version
 	// header, version-keyed cache.
 	nonce := ""
-	if s.usesNonce() {
+	if csp.usesNonce() {
 		var err error
 		nonce, err = generateNonce(nonceLength)
 		if err != nil {
@@ -216,7 +231,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.setBaseHeaders(w, nonce)
+	s.setBaseHeaders(w, csp, nonce)
 	w.Header().Set("X-app-version", version)
 
 	// Embedded mode: read index.html from fs.FS, no CDN fetch or cache needed.
@@ -228,13 +243,13 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(fallbackBody))
 			return
 		}
-		_, _ = w.Write([]byte(s.render(string(data), nonce)))
+		_, _ = w.Write([]byte(s.render(string(data), csp, nonce)))
 		return
 	}
 
 	if cached, ok := s.indexLookup(version); ok {
 		w.Header().Set("X-fe-version-cache", version)
-		_, _ = w.Write([]byte(s.render(cached, nonce)))
+		_, _ = w.Write([]byte(s.render(cached, csp, nonce)))
 		return
 	}
 
@@ -252,7 +267,7 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 	if result != nil {
 		fv := result.(fetchedVersion)
 		w.Header().Set("X-fe-version-url", fv.url)
-		_, _ = w.Write([]byte(s.render(fv.content, nonce)))
+		_, _ = w.Write([]byte(s.render(fv.content, csp, nonce)))
 		return
 	}
 
@@ -261,18 +276,30 @@ func (s *Server) serveRootInner(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(fallbackBody))
 }
 
+// cspSnapshot returns the active CSP configuration under one lock, so a request
+// reads it once and builds both its header and its markup from that value.
+func (s *Server) cspSnapshot() CSPConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.csp
+}
+
 // setBaseHeaders applies the no-store + security + CSP headers. A non-empty
-// nonce is woven into the CSP directives selected by CSPConfig.NonceMode.
-func (s *Server) setBaseHeaders(w http.ResponseWriter, nonce string) {
+// nonce is woven into the CSP directives selected by csp.NonceMode, which the
+// caller passes as the request's snapshot of the policy.
+func (s *Server) setBaseHeaders(w http.ResponseWriter, csp CSPConfig, nonce string) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store, max-age=0")
 	h.Set("Content-Type", "text/html")
-	h.Set("X-Frame-Options", "SAMEORIGIN")
+	// X-Frame-Options is the legacy counterpart of frame-ancestors: emit it only
+	// when the policy carries none (or carries no policy at all), otherwise a
+	// legacy browser would apply SAMEORIGIN and break a policy that allows
+	// framing by another origin, while a CSP-aware one ignores it anyway.
+	if csp.Disable || len(csp.FrameAncestors) == 0 {
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+	}
 	h.Set("Referrer-Policy", "origin-when-cross-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
-	s.mu.Lock()
-	csp := s.csp
-	s.mu.Unlock()
 	if !csp.Disable {
 		h.Set("Content-Security-Policy", cspRule(csp, nonce))
 	}
@@ -300,34 +327,59 @@ func (s *Server) indexStore(version, body string) {
 // render applies the caller-supplied index transform, then the per-request
 // nonce. The transform runs per request, so transformed content never enters
 // the version-keyed index cache.
-func (s *Server) render(body, nonce string) string {
+func (s *Server) render(body string, csp CSPConfig, nonce string) string {
 	if s.indexTransform != nil {
 		body = s.indexTransform(body)
 	}
-	return injectNonce(body, nonce)
+	return injectNonce(body, csp, nonce)
 }
 
-// usesNonce reports whether CSPConfig.NonceMode puts the per-request nonce into
-// at least one directive. Any unrecognised mode counts as "both", matching
-// cspRule.
-func (s *Server) usesNonce() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.csp.NonceMode != NonceModeNone
-}
+// noncePlaceholder is the attribute the SPA build emits on the elements it wants
+// the per-request nonce to authorise. The double-quoted form is load-bearing.
+const noncePlaceholder = `nonce="NONCE"`
 
-// injectNonce replaces every nonce="NONCE" attribute the SPA build emits with
-// the per-request nonce value. The shell can carry more than one such element
-// (a JSON data island and an inline bootstrap script), and both must pass
-// script-src/style-src; a bare "NONCE" token elsewhere is left untouched.
-// An empty nonce removes the attribute: the policy authorises no nonce, and an
-// element carrying a nonce that cannot match also loses 'unsafe-inline', so
-// leaving either form behind would block the shell.
-func injectNonce(body, nonce string) string {
-	if nonce == "" {
-		return strings.ReplaceAll(body, `nonce="NONCE"`, "")
+// injectNonce rewrites the nonce="NONCE" placeholder the SPA build emits, per
+// element and per NonceMode: only an element whose directive carries the nonce
+// receives the live value. Substituting everywhere would block an element in the
+// directive the mode excludes and, because a nonce knocks 'unsafe-inline' out of
+// that directive, leave it with no fallback either. With no nonce at all the
+// attribute is removed for the same reason, and an attribute outside a start tag
+// or on an element no directive can authorise is removed too. A bare "NONCE"
+// token elsewhere in the document is left untouched.
+func injectNonce(body string, csp CSPConfig, nonce string) string {
+	if !strings.Contains(body, noncePlaceholder) {
+		return body
 	}
-	return strings.ReplaceAll(body, `nonce="NONCE"`, `nonce="`+nonce+`"`)
+	var b strings.Builder
+	b.Grow(len(body))
+	prev := 0
+	for {
+		rel := strings.Index(body[prev:], noncePlaceholder)
+		if rel < 0 {
+			b.WriteString(body[prev:])
+			return b.String()
+		}
+		start := prev + rel
+		b.WriteString(body[prev:start])
+		if nonce != "" && csp.nonceCovers(elementAt(body, start)) {
+			b.WriteString(`nonce="` + nonce + `"`)
+		}
+		prev = start + len(noncePlaceholder)
+	}
+}
+
+// elementAt returns the lower-cased name of the start tag that contains the
+// attribute at pos, or "" when pos is not inside a start tag.
+func elementAt(body string, pos int) string {
+	open := strings.LastIndexByte(body[:pos], '<')
+	if open < 0 {
+		return ""
+	}
+	name := body[open+1:]
+	if end := strings.IndexAny(name, " \t\r\n/>"); end >= 0 {
+		name = name[:end]
+	}
+	return strings.ToLower(name)
 }
 
 // PublicAuthHandler returns the ephemeral token issuance handler

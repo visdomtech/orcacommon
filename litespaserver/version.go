@@ -57,7 +57,9 @@ func (p *dbProvider) refresh(ctx context.Context) {
 	p.mu.RLock()
 	prev := p.cached
 	p.mu.RUnlock()
-	p.sf.Do("reload", func() (any, error) {
+	// reload never fails: on a DB error it keeps the previous value and logs, so
+	// only the collapsed call matters here.
+	_, _, _ = p.sf.Do("reload", func() (any, error) {
 		return p.reload(ctx, prev), nil
 	})
 }

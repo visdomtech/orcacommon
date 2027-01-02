@@ -41,7 +41,10 @@ type Config struct {
 	// CSP overrides the Content-Security-Policy directives. When zero-valued,
 	// every directive falls back to a 'self'-only policy, so a consumer that
 	// serves scripts, styles, fonts or frames from elsewhere, or calls
-	// cross-origin APIs, must declare those sources here.
+	// cross-origin APIs, must declare those sources here. Source values that
+	// could break out of their directive are dropped when the server is built
+	// (and by SetCSP), so a malformed list narrows the policy instead of adding
+	// directives to it.
 	CSP CSPConfig
 
 	// EmbeddedContent, when non-nil, serves index.html and static files
@@ -119,10 +122,15 @@ type CSPConfig struct {
 	// FrameSrcs is the frame-src allow-list (fallback: 'none').
 	FrameSrcs []string
 	// BaseURIs, FormActions and FrameAncestors are emitted only when non-empty.
+	// Setting FrameAncestors suppresses the X-Frame-Options header: it is the
+	// legacy equivalent, and leaving it would break framing by an origin the
+	// policy allows in every browser that still reads it.
 	BaseURIs       []string
 	FormActions    []string
 	FrameAncestors []string
-	// NonceMode selects which directives receive the per-request nonce.
+	// NonceMode selects which directives receive the per-request nonce. The
+	// placeholder substitution in the served markup follows the same selection:
+	// an element governed by a directive the mode excludes does not receive it.
 	NonceMode NonceMode
 	// Disable omits the Content-Security-Policy header entirely.
 	Disable bool

@@ -64,11 +64,40 @@ var (
 	fallbackFrameSrcs = []string{"'none'"}
 )
 
+// usesNonce reports whether the policy carries the per-request nonce at all. An
+// unrecognised mode counts as one that does.
+func (c CSPConfig) usesNonce() bool { return c.NonceMode != NonceModeNone }
+
+// nonceOnScripts reports whether script-src receives the nonce.
+func (c CSPConfig) nonceOnScripts() bool {
+	return c.NonceMode != NonceModeNone && c.NonceMode != NonceModeStyle
+}
+
+// nonceOnStyles reports whether style-src receives the nonce.
+func (c CSPConfig) nonceOnStyles() bool {
+	return c.NonceMode != NonceModeNone && c.NonceMode != NonceModeScript
+}
+
+// nonceCovers reports whether the policy authorises the element named elem with
+// the per-request nonce, so only such an element may carry it in the markup. A
+// <link> borrows style-src: that is the directive a nonce'd stylesheet lives in.
+func (c CSPConfig) nonceCovers(elem string) bool {
+	switch elem {
+	case "script":
+		return c.nonceOnScripts()
+	case "style", "link":
+		return c.nonceOnStyles()
+	default:
+		return false
+	}
+}
+
 // cspRule builds the Content-Security-Policy header value using the provided
 // CSPConfig sources (falling back to defaults) and an optional per-request nonce.
 // The nonce is appended per CSPConfig.NonceMode; it is never added to a
 // directive the mode excludes, because a nonce makes 'unsafe-inline'
-// ineffective in that directive (CSP3).
+// ineffective in that directive (CSP3). injectNonce asks nonceCovers for the same
+// decision, so the header and the markup cannot disagree.
 func cspRule(csp CSPConfig, nonce string) string {
 	styleSrc := strings.Join(orDefault(csp.StyleSrcs, fallbackStyleSrcs), " ")
 	scriptSrc := strings.Join(orDefault(csp.ScriptSrcs, fallbackScriptSrcs), " ")
@@ -76,10 +105,10 @@ func cspRule(csp CSPConfig, nonce string) string {
 		// The same nonce authorizes the inline style and script elements the
 		// SPA shell uses to apply configuration before first paint.
 		nonceSrc := " 'nonce-" + nonce + "'"
-		if csp.NonceMode != NonceModeStyle && csp.NonceMode != NonceModeNone {
+		if csp.nonceOnScripts() {
 			scriptSrc += nonceSrc
 		}
-		if csp.NonceMode != NonceModeScript && csp.NonceMode != NonceModeNone {
+		if csp.nonceOnStyles() {
 			styleSrc += nonceSrc
 		}
 	}
@@ -117,6 +146,15 @@ func orDefault(v, def []string) []string {
 		return v
 	}
 	return def
+}
+
+// cspSourceSeparators are the characters that would end the directive a source is
+// space-joined into, or split it into two sources.
+const cspSourceSeparators = ";, \t\n\r\f\v"
+
+// validCSPSource reports whether src is safe to space-join into a directive.
+func validCSPSource(src string) bool {
+	return src != "" && !strings.ContainsAny(src, cspSourceSeparators)
 }
 
 const nonceAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -169,12 +207,36 @@ func (c CSPConfig) Validate() error {
 			if src == "" {
 				return fmt.Errorf("empty CSP source value")
 			}
-			if strings.ContainsAny(src, ";, \t\n\r\f\v") {
+			if !validCSPSource(src) {
 				return fmt.Errorf("invalid CSP source value: %q", src)
 			}
 		}
 	}
 	return nil
+}
+
+// sanitize returns c with every source value that could break out of its
+// directive removed, and the number of values dropped. The serve path applies it
+// to Config.CSP and SetCSP so a malformed list can never add directives to the
+// header, while the policy is still served: Validate rejects the whole config,
+// which on the serve path would be a harder failure than narrowing it. A nil
+// source is treated as empty, so callers may sanitize before normalizing.
+func (c CSPConfig) sanitize() (CSPConfig, int) {
+	dropped := 0
+	for _, srcs := range c.sourceLists() {
+		kept := make([]string, 0, len(*srcs))
+		for _, src := range *srcs {
+			if validCSPSource(src) {
+				kept = append(kept, src)
+				continue
+			}
+			dropped++
+		}
+		if len(kept) != len(*srcs) {
+			*srcs = kept
+		}
+	}
+	return c, dropped
 }
 
 // LoadCSPConfig reads stored CSP settings for frontendName from litespa_settings.

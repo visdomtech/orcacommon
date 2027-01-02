@@ -153,6 +153,32 @@ func directiveValue(rule, name string) string {
 	return ""
 }
 
+// TestCSPConfigSanitizeDropsDirectiveBreakingSources pins the serve-path
+// protection: a value carrying a separator cannot start a new directive, the rest
+// of the list survives, and the caller's slice is left alone.
+func TestCSPConfigSanitizeDropsDirectiveBreakingSources(t *testing.T) {
+	cfg := CSPConfig{ScriptSrcs: []string{"'self'", "'self'; script-src *", "", "a b"}}
+	sanitized, dropped := cfg.sanitize()
+
+	if dropped != 3 {
+		t.Errorf("dropped = %d, want 3", dropped)
+	}
+	if got := sanitized.ScriptSrcs; len(got) != 1 || got[0] != "'self'" {
+		t.Errorf("ScriptSrcs = %q, want ['self']", got)
+	}
+	rule := cspRule(sanitized, "")
+	if got := strings.Count(rule, "script-src"); got != 1 {
+		t.Errorf("script-src appears %d times, want 1\nfull: %q", got, rule)
+	}
+	if len(cfg.ScriptSrcs) != 4 {
+		t.Errorf("sanitize rewrote the caller's slice: %q", cfg.ScriptSrcs)
+	}
+
+	if _, dropped := (CSPConfig{ScriptSrcs: []string{"'self'"}}).sanitize(); dropped != 0 {
+		t.Errorf("dropped = %d on a clean config, want 0", dropped)
+	}
+}
+
 func TestGenerateNonce(t *testing.T) {
 	n1, err := generateNonce(nonceLength)
 	if err != nil {

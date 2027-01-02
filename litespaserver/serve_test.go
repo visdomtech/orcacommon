@@ -87,7 +87,7 @@ func TestServeRoot_InjectNonce_OnlyReplacesPlaceholder(t *testing.T) {
 	// A second occurrence of "NONCE" in a comment or URL must not be replaced.
 	body := `<script nonce="NONCE" src="/app.js"></script><!-- NONCE comment -->`
 	nonce := "abc123"
-	got := injectNonce(body, nonce)
+	got := injectNonce(body, CSPConfig{}, nonce)
 
 	if !strings.Contains(got, `nonce="abc123"`) {
 		t.Errorf("placeholder not replaced: %q", got)
@@ -98,7 +98,7 @@ func TestServeRoot_InjectNonce_OnlyReplacesPlaceholder(t *testing.T) {
 
 	// No nonce: the attribute is removed, not substituted with an empty value,
 	// because an unmatched nonce also disables 'unsafe-inline' for the element.
-	stripped := injectNonce(body, "")
+	stripped := injectNonce(body, CSPConfig{}, "")
 	if strings.Contains(stripped, `nonce=`) {
 		t.Errorf("placeholder attribute survived an empty nonce: %q", stripped)
 	}
@@ -333,6 +333,134 @@ func TestServeRoot_CSPHeaderWithoutNonce(t *testing.T) {
 	}
 	if !strings.Contains(body, `<script  src="https://cdn.example/app.js">`) {
 		t.Errorf("shell element was not preserved: %q", body)
+	}
+}
+
+// TestServeRoot_NonceModePairsHeaderAndBody pins the invariant NonceMode exists
+// for: the directives that carry the nonce in the header are exactly the
+// elements that receive it in the markup. A mismatch blocks the element and, as
+// a nonce defeats 'unsafe-inline', leaves it with no fallback.
+func TestServeRoot_NonceModePairsHeaderAndBody(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<html><style nonce="NONCE">a{}</style><script nonce="NONCE" src="` +
+			srv.URL + `/app.js"></script></html>`))
+	}))
+	defer srv.Close()
+
+	for _, mode := range []NonceMode{NonceModeBoth, NonceModeScript, NonceModeStyle, NonceModeNone} {
+		t.Run(string(mode), func(t *testing.T) {
+			s := newTestServer(srv.URL, "v-"+string(mode), srv.Client())
+			s.csp = CSPConfig{
+				NonceMode: mode,
+				StyleSrcs: []string{"'self'", "'unsafe-inline'"},
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Accept", "text/html")
+			rec := httptest.NewRecorder()
+			s.ServeRoot(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			rule := rec.Header().Get("Content-Security-Policy")
+			body := rec.Body.String()
+			for _, tc := range []struct{ directive, element string }{
+				{"script-src", "script"},
+				{"style-src", "style"},
+			} {
+				wantNonce := strings.Contains(directiveValue(rule, tc.directive), "'nonce-")
+				gotNonce := strings.Contains(body, "<"+tc.element+" nonce=")
+				if gotNonce != wantNonce {
+					t.Errorf("%s: markup nonce = %v, header nonce = %v\nheader: %q\nbody: %q",
+						tc.directive, gotNonce, wantNonce, rule, body)
+				}
+			}
+			for _, element := range []string{"script", "style"} {
+				if got := strings.Count(body, "<"+element+" nonce="); got > 1 {
+					t.Errorf("%s carries the nonce %d times: %q", element, got, body)
+				}
+			}
+		})
+	}
+}
+
+// TestServeRoot_DisableOmitsCSPHeader pins the only opt-out: the policy header is
+// absent while the other security headers stay, so a consumer that opted out can
+// never be served a policy by accident.
+func TestServeRoot_DisableOmitsCSPHeader(t *testing.T) {
+	s := newEmbeddedTestServer(testEmbeddedFS)
+	s.csp = CSPConfig{Disable: true}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept", "text/html")
+	rec := httptest.NewRecorder()
+	s.ServeRoot(rec, req)
+
+	if got := rec.Header().Get("Content-Security-Policy"); got != "" {
+		t.Errorf("Content-Security-Policy = %q, want none when Disable is set", got)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Errorf("X-Frame-Options = %q, want SAMEORIGIN (no policy to defer to)", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
+// TestServeRoot_FrameAncestorsSuppressesXFrameOptions pins the precedence between
+// the HTTP header and its CSP replacement.
+func TestServeRoot_FrameAncestorsSuppressesXFrameOptions(t *testing.T) {
+	ancestors := []string{"https://parent.example"}
+	for _, tc := range []struct {
+		name    string
+		csp     CSPConfig
+		wantXFO string
+	}{
+		{"no policy", CSPConfig{}, "SAMEORIGIN"},
+		{"frame-ancestors set", CSPConfig{FrameAncestors: ancestors}, ""},
+		{"frame-ancestors with the policy disabled", CSPConfig{FrameAncestors: ancestors, Disable: true}, "SAMEORIGIN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newEmbeddedTestServer(testEmbeddedFS)
+			s.csp = tc.csp
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Accept", "text/html")
+			rec := httptest.NewRecorder()
+			s.ServeRoot(rec, req)
+
+			if got := rec.Header().Get("X-Frame-Options"); got != tc.wantXFO {
+				t.Errorf("X-Frame-Options = %q, want %q", got, tc.wantXFO)
+			}
+			if tc.wantXFO == "" {
+				rule := rec.Header().Get("Content-Security-Policy")
+				if !strings.Contains(rule, "frame-ancestors https://parent.example") {
+					t.Errorf("frame-ancestors missing from the policy: %q", rule)
+				}
+			}
+		})
+	}
+}
+
+// TestSetCSP_DropsDirectiveBreakingSources covers the hot-reload path: a malformed
+// list narrows the policy instead of adding a directive to the header.
+func TestSetCSP_DropsDirectiveBreakingSources(t *testing.T) {
+	s := newEmbeddedTestServer(testEmbeddedFS)
+	s.SetCSP(CSPConfig{ScriptSrcs: []string{"'self'", "'self'; script-src *"}})
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept", "text/html")
+	rec := httptest.NewRecorder()
+	s.ServeRoot(rec, req)
+
+	rule := rec.Header().Get("Content-Security-Policy")
+	if got := strings.Count(rule, "script-src"); got != 1 {
+		t.Errorf("script-src appears %d times, want 1\nfull: %q", got, rule)
+	}
+	if got := directiveValue(rule, "script-src"); !strings.HasPrefix(got, "script-src 'self'") {
+		t.Errorf("script-src = %q, want it to start with script-src 'self'", got)
 	}
 }
 

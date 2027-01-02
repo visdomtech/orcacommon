@@ -11,6 +11,22 @@
 * **appconfig:** add layered JSON configuration with environment overrides, substitution, and Secret Manager resolvers
 * **postgres:** add `ClosePools(ctx)` for idempotent process-wide pool and embedded-instance cleanup
 
+## [0.19.3](https://github.com/visdomtech/orcacommon/compare/v0.19.2...v0.19.3) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* a CSPConfig that leaves these lists empty now gets a 'self'-only policy instead of the doublefin/Google one. Consumers relying on the old fallbacks (doublefin.ai declares only script-src and connect-src; orcaagents inherits from an empty stored row) must declare their full policy before upgrading.
+
+### Bug Fixes
+
+* tweak the CSP config of litespaserver ([#65](https://github.com/visdomtech/orcacommon/issues/65)) ([6af2335](https://github.com/visdomtech/orcacommon/commit/6af2335b69af7198566dc6570b124df97f073e36))
+
+
+### Miscellaneous Chores
+
+* release 0.19.3 ([f031abf](https://github.com/visdomtech/orcacommon/commit/f031abf00ef937dfa9ae737be73508140cd2d641))
+
 ## [0.19.2](https://github.com/visdomtech/orcacommon/compare/v0.19.1...v0.19.2) (2026-12-30)
 
 

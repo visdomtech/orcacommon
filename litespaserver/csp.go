@@ -147,15 +147,21 @@ func cspConfigKey(frontendName string) string {
 	return scopedSettingKey(settingCSPConfigKey, frontendName)
 }
 
+// sourceLists returns one pointer per directive source list, so Normalize and
+// Validate enumerate the fields in a single place.
+func (c *CSPConfig) sourceLists() []*[]string {
+	return []*[]string{
+		&c.DefaultSrcs, &c.FontSrcs, &c.ScriptSrcs, &c.ConnectSrcs, &c.StyleSrcs,
+		&c.ManifestSrcs, &c.ImgSrcs, &c.MediaSrcs, &c.ObjectSrcs, &c.FrameSrcs,
+		&c.BaseURIs, &c.FormActions, &c.FrameAncestors,
+	}
+}
+
 // Normalize replaces nil source slices with empty slices so JSON marshalling
 // emits [] instead of null for each directive, and replaces the empty NonceMode
 // with its explicit default so a persisted config states it.
 func (c CSPConfig) Normalize() CSPConfig {
-	for _, srcs := range []*[]string{
-		&c.DefaultSrcs, &c.FontSrcs, &c.ScriptSrcs, &c.ConnectSrcs, &c.StyleSrcs,
-		&c.ManifestSrcs, &c.ImgSrcs, &c.MediaSrcs, &c.ObjectSrcs, &c.FrameSrcs,
-		&c.BaseURIs, &c.FormActions, &c.FrameAncestors,
-	} {
+	for _, srcs := range c.sourceLists() {
 		if *srcs == nil {
 			*srcs = []string{}
 		}
@@ -176,12 +182,8 @@ func (c CSPConfig) Validate() error {
 	default:
 		return fmt.Errorf("invalid CSP nonce mode: %q", c.NonceMode)
 	}
-	for _, srcs := range [][]string{
-		c.DefaultSrcs, c.FontSrcs, c.ScriptSrcs, c.ConnectSrcs, c.StyleSrcs,
-		c.ManifestSrcs, c.ImgSrcs, c.MediaSrcs, c.ObjectSrcs, c.FrameSrcs,
-		c.BaseURIs, c.FormActions, c.FrameAncestors,
-	} {
-		for _, src := range srcs {
+	for _, srcs := range c.sourceLists() {
+		for _, src := range *srcs {
 			if src == "" {
 				return fmt.Errorf("empty CSP source value")
 			}

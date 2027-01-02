@@ -54,8 +54,11 @@ var fallbackConnectSrcs = []string{cspSelf}
 // were computed from.
 var fallbackStyleSrcs = []string{cspSelf}
 
-// fallbackImgSrcs is the fallback img-src allow-list: own origin plus data URIs.
-var fallbackImgSrcs = []string{cspSelf, "data:"}
+// fallbackImgSrcs is the fallback img-src allow-list: own origin, plus the
+// data: and blob: origins the page's own script can mint for thumbnails, canvas
+// exports and PDF previews. Neither is a fact about an application, unlike a
+// CDN host.
+var fallbackImgSrcs = []string{cspSelf, "blob:", "data:"}
 
 // fallbackMediaSrcs is the fallback media-src allow-list.
 var fallbackMediaSrcs = []string{"'none'"}

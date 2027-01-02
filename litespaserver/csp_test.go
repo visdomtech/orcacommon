@@ -48,7 +48,7 @@ func TestCSPRule_FallbackDirectives(t *testing.T) {
 		"object-src 'none'",
 		"media-src 'none'",
 		"frame-src 'none'",
-		"img-src 'self' data:",
+		"img-src 'self' blob: data:",
 		"font-src 'self'",
 		"manifest-src 'self'",
 	} {

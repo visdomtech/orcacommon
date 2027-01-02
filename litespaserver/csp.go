@@ -13,17 +13,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Default CSP source constants — used as fallbacks when CSPConfig fields are
-// empty. These match the original doublefin SPA deployment.
-const (
-	cspSelf              = "'self'"
-	cspDoublefinCDN      = "https://hc-cdn.doublefin.com"
-	cspDoublefinCDNDaily = "https://hcdev-cdn.doublefin.com"
-	cspGoogleAccounts    = "https://accounts.google.com"
-	cspGoogleAPIs        = "https://apis.google.com"
-	cspGoogleStorage     = "https://storage.googleapis.com"
-	cspDoublefinAll      = "https://*.doublefin.com"
-)
+// cspSelf is the only source this module assumes. Any other origin — a CDN, an
+// identity provider, an API host — is the consuming application's to declare
+// through CSPConfig, so a policy built from the fallbacks stays application
+// neutral.
+const cspSelf = "'self'"
 
 var (
 	ScriptSrcAll   = []string{"*", "'unsafe-inline'", "'unsafe-eval'", "data:", "blob:"}
@@ -33,54 +27,45 @@ var (
 	ManifestSrcAll = []string{"*", "data:", "blob:"}
 )
 
-// fallbackFontSrcs is the fallback font-src allow-list.
-var fallbackFontSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
-
-// fallbackManifestSrcs is the fallback manifest-src allow-list.
-var fallbackManifestSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
-
-// fallbackScriptSrcs is the fallback script-src allow-list.
-var fallbackScriptSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts, cspGoogleAPIs}
-
-// fallbackConnectSrcs is the fallback connect-src allow-list.
-var fallbackConnectSrcs = []string{
-	cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts, cspGoogleAPIs,
-	cspGoogleStorage, cspDoublefinAll,
-}
-
-// fallbackStyleSrcs is the fallback style-src allow-list (excluding the nonce,
-// which is injected per-request).
-var fallbackStyleSrcs = []string{
-	"'unsafe-hashes'",
-	cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts,
-	"'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='",
-	"'sha256-ZdHxw9eWtnxUb3mk6tBS+gIiVUPE3pGM470keHPDFlE='",
-	"'sha256-dCNOmK/nSY+12vHzasLXiswzlGT5UHA7jAGYkvmCuQs='",
-	"'sha256-vYd+FsML43MBXhP+pXOhW9h0Cdq43hkCe4Im/yyvhss='",
-	"'sha256-aqNNdDLnnrDOnTNdkJpYlAxKVJtLt9CtFLklmInuUAE='",
-	"'sha256-ez18eoOA3hwtNh/P9f8KPxcOdorR7TwpKOdo2DZqgV4='",
-	"'sha256-HLH8Aj1d/u9Yre92z4+ZKgw39ExiiScZBG3W1Vf5o9g='",
-	"'sha256-deHIoPlRijnpfbTDYsK+8JmDfUBmpwpnb0L/SUV8NeU='",
-	"'sha256-NcGgkTn5U5sLsc2+SWulyTfIqyyjjm9JD9cw9aYa0ek='",
-	"'sha256-CemOtDQpZ5U2c1aMwNP33cQ4r487RzoaoDL7XkXAlKQ='",
-	"'sha256-uCvsNvXCD9uUw1ELbn+9KbUqNulkAQeIqVkQL44hPVE='",
-	"'sha256-ByOXYIXIkfNC3flUR/HoxR4Ak0pjOEF1q8XmtuIa6po='",
-}
-
 // fallbackDefaultSrcs is the fallback default-src allow-list.
 var fallbackDefaultSrcs = []string{cspSelf}
 
-// fallbackImgSrcs is the fallback img-src allow-list.
-var fallbackImgSrcs = []string{"*", "blob:", "data:"}
+// fallbackFontSrcs is the fallback font-src allow-list: own-origin fonts only.
+// A font CDN must be declared.
+var fallbackFontSrcs = []string{cspSelf}
+
+// fallbackManifestSrcs is the fallback manifest-src allow-list.
+var fallbackManifestSrcs = []string{cspSelf}
+
+// fallbackScriptSrcs is the fallback script-src allow-list: own-origin files
+// only, plus the per-request nonce when NonceMode covers scripts. A script CDN
+// or third-party script must be declared.
+var fallbackScriptSrcs = []string{cspSelf}
+
+// fallbackConnectSrcs is the fallback connect-src allow-list: own origin only.
+// Every API, storage or identity-provider endpoint must be declared.
+var fallbackConnectSrcs = []string{cspSelf}
+
+// fallbackStyleSrcs is the fallback style-src allow-list: own-origin
+// stylesheets only. Inline styles are deliberately not allowed here — a shell
+// that injects <style> text must declare 'unsafe-inline' (with a NonceMode that
+// keeps the nonce out of style-src) or carry the nonce placeholder. Hashes are
+// not part of the fallback because they are only valid for the exact shell they
+// were computed from.
+var fallbackStyleSrcs = []string{cspSelf}
+
+// fallbackImgSrcs is the fallback img-src allow-list: own origin plus data URIs.
+var fallbackImgSrcs = []string{cspSelf, "data:"}
 
 // fallbackMediaSrcs is the fallback media-src allow-list.
 var fallbackMediaSrcs = []string{"'none'"}
 
 // fallbackObjectSrcs is the fallback object-src allow-list.
-var fallbackObjectSrcs = []string{"blob:"}
+var fallbackObjectSrcs = []string{"'none'"}
 
-// fallbackFrameSrcs is the fallback frame-src allow-list.
-var fallbackFrameSrcs = []string{"*"}
+// fallbackFrameSrcs is the fallback frame-src allow-list; an SPA that embeds
+// frames must declare them.
+var fallbackFrameSrcs = []string{"'none'"}
 
 // cspRule builds the Content-Security-Policy header value using the provided
 // CSPConfig sources (falling back to defaults) and an optional per-request nonce.

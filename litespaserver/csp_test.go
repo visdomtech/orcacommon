@@ -8,13 +8,11 @@ import (
 func TestCSPRule_WithNonce(t *testing.T) {
 	rule := cspRule(CSPConfig{}, "abc123")
 
-	if !strings.Contains(rule, "'nonce-abc123'") {
-		t.Errorf("expected nonce in style-src, got: %q", rule)
-	}
 	for _, want := range []string{
 		"default-src 'self'",
-		"script-src 'self' https://hc-cdn.doublefin.com",
-		"connect-src 'self' https://hc-cdn.doublefin.com",
+		"script-src 'self' 'nonce-abc123'",
+		"style-src 'self' 'nonce-abc123'",
+		"connect-src 'self'",
 	} {
 		if !strings.Contains(rule, want) {
 			t.Errorf("CSP rule missing %q\nfull: %q", want, rule)
@@ -39,20 +37,23 @@ func TestCSPRule_NoNonce(t *testing.T) {
 	}
 }
 
-// TestCSPRule_DefaultDirectivesUnchanged pins the header an existing consumer
-// gets from a zero-valued CSPConfig: the same ten directives, the previously
-// hardcoded ones included, and no directive the config did not opt into.
-func TestCSPRule_DefaultDirectivesUnchanged(t *testing.T) {
+// TestCSPRule_FallbackDirectives pins the header a consumer gets from a
+// zero-valued CSPConfig: the ten directives, the previously hardcoded ones
+// included, no directive the config did not opt into, and nothing that belongs
+// to a particular application.
+func TestCSPRule_FallbackDirectives(t *testing.T) {
 	rule := cspRule(CSPConfig{}, "abc123")
 	for _, want := range []string{
 		"default-src 'self'",
-		"object-src blob:",
+		"object-src 'none'",
 		"media-src 'none'",
-		"frame-src *",
-		"img-src * blob: data:",
+		"frame-src 'none'",
+		"img-src 'self' data:",
+		"font-src 'self'",
+		"manifest-src 'self'",
 	} {
 		if !strings.Contains(rule, want) {
-			t.Errorf("default rule missing %q\nfull: %q", want, rule)
+			t.Errorf("fallback rule missing %q\nfull: %q", want, rule)
 		}
 	}
 	for _, unwanted := range []string{"base-uri", "form-action", "frame-ancestors"} {
@@ -62,6 +63,13 @@ func TestCSPRule_DefaultDirectivesUnchanged(t *testing.T) {
 	}
 	if got := strings.Count(rule, "; ") + 1; got != 10 {
 		t.Errorf("directive count = %d, want 10\nfull: %q", got, rule)
+	}
+	// The fallback must stay application neutral: no host, no shell-specific
+	// hash, and no wide-open wildcard.
+	for _, unwanted := range []string{"http://", "https://", "sha256-", "*"} {
+		if strings.Contains(rule, unwanted) {
+			t.Errorf("fallback rule carries %q\nfull: %q", unwanted, rule)
+		}
 	}
 }
 

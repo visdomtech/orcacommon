@@ -27,7 +27,7 @@ Request → Server.ServeRoot()
 ## Components
 
 ### `Server` (`serve.go`)
-Entry point. Routes requests to static-file or SPA-index paths. Applies security headers (`Cache-Control: no-store`, `X-Frame-Options`, `Referrer-Policy`, `X-Content-Type-Options`, CSP). Owns the version-keyed `indexCache` (capacity 10, arbitrary eviction — not LRU) and `singleflight.Group` for CDN fetches. `render` applies `Config.IndexTransform` (when set) to every index.html response before nonce substitution, so `indexCache` only ever holds the raw CDN body and a per-request rewrite never invalidates it.
+Entry point. Routes requests to static-file or SPA-index paths. Applies security headers (`Cache-Control: no-store`, `X-Frame-Options`, `Referrer-Policy`, `X-Content-Type-Options`, CSP). Owns the version-keyed `indexCache` (capacity 10, arbitrary eviction — not LRU) and `singleflight.Group` for CDN fetches. `render` applies `Config.IndexTransform` (when set) to every index.html response before nonce substitution, so `indexCache` only ever holds the raw CDN body and a per-request rewrite never invalidates it. The policy is snapshotted once per request (`cspSnapshot`) and threaded through both the header and the markup, so a concurrent `SetCSP` cannot desynchronise them. `X-Frame-Options: SAMEORIGIN` is emitted only when the policy carries no `frame-ancestors` (or carries no policy at all) — it is the legacy equivalent of that directive, and keeping it would break framing by an origin the policy allows.
 
 Public methods: `ServeRoot(w, r)`, `RefreshVersion(ctx)`, `Manager() VersionManager`, `FlushCache()`. `FlushCache` fully clears the index cache. It is not registered automatically; consumers that want automatic invalidation after `SetVersion` must call `server.Manager().OnChange(server.FlushCache)` so the next request after a version change fetches from a cold cache.
 
@@ -59,15 +59,30 @@ Fetches `{cdn}/{version}/index.html` from the CDN. Validates: 2xx status AND res
 Serves an allow-list of static files. Paths support exact matches, single-segment globs (`/assets/*`), and recursive globs (`/assets/**`) via `doublestar`. Bounded in-memory cache (capacity 16, arbitrary eviction when at capacity), singleflight-guarded CDN fetches.
 
 ### CSP (`csp.go`)
-Builds the `Content-Security-Policy` header from `CSPConfig` allow-lists. Falls back to built-in defaults. The per-request nonce is appended to both `script-src` and `style-src`. Nonce generated from `crypto/rand` (alphanumeric, length 12). A nonce makes `'unsafe-inline'` in the same directive ineffective (CSP3), so inline scripts and styles must carry the placeholder.
+Builds the `Content-Security-Policy` header from `CSPConfig` allow-lists — one list per directive. A list the caller leaves empty falls back to a `'self'`-only value — `object-src` and `frame-src` to `'none'`, `media-src` to `'self'`, `img-src` to `'self' blob: data:` — so the module assumes no CDN, no identity provider, no wildcard and no inline-style allowance, because those are facts about an application, not about a SPA server. A consumer that loads scripts, styles, fonts or frames from elsewhere, or calls cross-origin APIs, must declare every such source. `BaseURIs`, `FormActions` and `FrameAncestors` are emitted only when set. Nonce generated from `crypto/rand` (alphanumeric, length 12).
 
-`CSPConfig` also supports `Disable` (omit CSP header entirely) and `DisableAppendNonce` (omit the per-request nonce; the policy is built around it, so the header is omitted entirely).
+`CSPConfig.NonceMode` selects where the per-request nonce is appended: `both` (zero value, `script-src` + `style-src`), `script`, `style`, or `none` (header still served, no nonce anywhere). Use `script` or `none` for a runtime CSS-in-JS app such as antd/cssinjs: a nonce makes `'unsafe-inline'` ineffective in the directive it lands in (CSP3), it can never authorise style attributes, and it does not cover CSSOM insertions. `Disable` omits the header entirely.
 
-`CSPConfig.Normalize()` converts nil source slices to empty slices and `CSPConfig.Validate()` rejects empty sources or directive/header-breaking characters. `LoadCSPConfig(ctx, pool, frontendName)` and `SaveCSPConfig(ctx, pool, frontendName, cfg)` persist `CSPConfig` JSON in `litespa_settings` under `frontend.csp_config` (or `frontend.csp_config.<frontendName>` for non-empty names).
+`CSPConfig.Normalize()` converts nil source slices to empty slices and turns the empty `NonceMode` into `both`; `CSPConfig.Validate()` rejects unknown nonce modes, empty sources, and directive/header-breaking characters, naming the directive in the error. The serve path does not ask callers to validate: `NewServer` and `SetCSP` run `sanitize()`, which drops every source value containing a semicolon, comma, whitespace or control separator (a value that would end its directive and start another) and logs each dropped value with its directive, so a malformed config narrows the policy instead of adding directives to the header. An unrecognised `NonceMode` is not rewritten: `usesNonce`/`nonceOnScripts`/`nonceOnStyles` all treat it as `both`, which is what `cspRule` and the substitution both apply. `LoadCSPConfig` does not validate stored rows. `LoadCSPConfig(ctx, pool, frontendName)` and `SaveCSPConfig(ctx, pool, frontendName, cfg)` persist `CSPConfig` JSON in `litespa_settings` under `frontend.csp_config` (or `frontend.csp_config.<frontendName>` for non-empty names).
 
 CDN fetches (`fetcher.go`, `static.go`) default to a shared `http.Client` with a 10-second timeout when no client is injected, and cap response reads at 4 MiB via `utils.ReadBounded`.
 
-> **SPA build contract:** The frontend build must emit a `nonce="NONCE"` attribute on every inline `<style>` and `<script>` in the shell. The server replaces every occurrence per request, and the double-quoted form is load-bearing for anything that executes: a missing attribute, `nonce='NONCE'`, or `nonce=NONCE` leaves that element outside the policy, with no `'unsafe-inline'` to fall back on.
+> **SPA build contract:** When `NonceMode` covers scripts or styles, the frontend build must emit a `nonce="NONCE"` attribute on every inline `<script>`/`<style>` in the shell that the nonce is meant to authorise. The double-quoted form is load-bearing for anything that executes: a missing attribute, `nonce='NONCE'`, or `nonce=NONCE` leaves that element outside the policy and, because a matched nonce knocks `'unsafe-inline'` out of its directive, with no fallback. Substitution is decided per element by one left-to-right scan of the served markup: the placeholder becomes the live nonce only at an attribute position of a start tag whose directive carries it, and a placeholder anywhere the parser reads as text — a script literal, a style rule, a comment, a doctype, a processing instruction — is left exactly as the build wrote it. With `both` a `<script>`/`<style>` placeholder is substituted, with `script` the `<script>` one is substituted and the `<style>`/`<link>` one is removed, with `style` the reverse, and with `none` every placeholder is removed rather than substituted — a nonce the policy does not authorise would block the element *and* knock `'unsafe-inline'` out for it. A placeholder on an element no directive can authorise (anything but `<script>`, `<style>`, `<link>`) is removed as well, so a shell may keep both placeholders for every mode.
+
+### Migrating from the previous fallbacks
+
+Before the fallbacks became application-neutral, a zero-valued `CSPConfig` emitted the doublefin CDN and Google identity-provider hosts plus 13 shell style hashes. A consumer that relied on that must declare the sources itself before upgrading, because the empty list now means `'self'`:
+
+| Directive | Declare |
+|---|---|
+| `script-src` | every script origin (CDN, third-party) |
+| `style-src` | every style origin, plus `'unsafe-inline'` for a shell that injects `<style>`, with a `NonceMode` that keeps the nonce out of `style-src` |
+| `font-src`, `manifest-src` | the CDN origin that serves them |
+| `img-src`, `media-src` | any origin beyond `'self' blob: data:` |
+| `connect-src` | every API, storage and identity-provider endpoint |
+| `frame-src` | every embedded frame origin (`'none'` otherwise) |
+
+Consumers on an older release cannot express these until they upgrade (the fields and `NonceMode` do not exist there), so the declaration has to ship in the same change as the dependency bump: `doublefin.ai` currently declares only `script-src`/`connect-src` and must add the style, font and manifest lists; `orcaagents` reads its policy from the stored `frontend.csp_config` row and must fill in every list its SPA uses.
 
 ## Configuration
 

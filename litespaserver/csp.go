@@ -7,23 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Default CSP source constants — used as fallbacks when CSPConfig fields are
-// empty. These match the original doublefin SPA deployment.
-const (
-	cspSelf              = "'self'"
-	cspDoublefinCDN      = "https://hc-cdn.doublefin.com"
-	cspDoublefinCDNDaily = "https://hcdev-cdn.doublefin.com"
-	cspGoogleAccounts    = "https://accounts.google.com"
-	cspGoogleAPIs        = "https://apis.google.com"
-	cspGoogleStorage     = "https://storage.googleapis.com"
-	cspDoublefinAll      = "https://*.doublefin.com"
-)
+// cspSelf is the only source this module assumes. Any other origin — a CDN, an
+// identity provider, an API host — is the consuming application's to declare
+// through CSPConfig, so a policy built from the fallbacks stays application
+// neutral.
+const cspSelf = "'self'"
 
 var (
 	ScriptSrcAll   = []string{"*", "'unsafe-inline'", "'unsafe-eval'", "data:", "blob:"}
@@ -33,71 +28,116 @@ var (
 	ManifestSrcAll = []string{"*", "data:", "blob:"}
 )
 
-// defaultFontSrcs is the fallback font-src allow-list.
-var defaultFontSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
+// The fallbacks below apply only where the caller supplied no list. None of
+// them names another origin, an inline allowance, a shell-specific hash or a
+// wildcard: those are facts about an application, and a consumer that has them
+// declares them through CSPConfig.
+var (
+	// fallbackDefaultSrcs is the fallback default-src allow-list.
+	fallbackDefaultSrcs = []string{cspSelf}
+	// fallbackFontSrcs is the fallback font-src allow-list: a font CDN must be
+	// declared.
+	fallbackFontSrcs = []string{cspSelf}
+	// fallbackManifestSrcs is the fallback manifest-src allow-list.
+	fallbackManifestSrcs = []string{cspSelf}
+	// fallbackScriptSrcs is the fallback script-src allow-list, plus the
+	// per-request nonce when NonceMode covers scripts: a script CDN or
+	// third-party script must be declared.
+	fallbackScriptSrcs = []string{cspSelf}
+	// fallbackConnectSrcs is the fallback connect-src allow-list: every API,
+	// storage or identity-provider endpoint must be declared.
+	fallbackConnectSrcs = []string{cspSelf}
+	// fallbackStyleSrcs is the fallback style-src allow-list: a shell that
+	// injects <style> text must declare 'unsafe-inline' (with a NonceMode that
+	// keeps the nonce out of style-src) or carry the nonce placeholder.
+	fallbackStyleSrcs = []string{cspSelf}
+	// fallbackImgSrcs is the fallback img-src allow-list: own origin, plus the
+	// blob: and data: origins the page's own script can mint for thumbnails,
+	// canvas exports and PDF previews.
+	fallbackImgSrcs = []string{cspSelf, "blob:", "data:"}
+	// fallbackMediaSrcs is the fallback media-src allow-list: own origin, so a
+	// shell can play media it serves itself. A media CDN must be declared.
+	fallbackMediaSrcs = []string{cspSelf}
+	// fallbackObjectSrcs is the fallback object-src allow-list.
+	fallbackObjectSrcs = []string{"'none'"}
+	// fallbackFrameSrcs is the fallback frame-src allow-list; an SPA that
+	// embeds frames must declare them.
+	fallbackFrameSrcs = []string{"'none'"}
+)
 
-// defaultManifestSrcs is the fallback manifest-src allow-list.
-var defaultManifestSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily}
+// usesNonce reports whether the policy carries the per-request nonce in any
+// directive, so one predicate defines what the two per-directive ones imply. An
+// unrecognised mode counts as one that does.
+func (c CSPConfig) usesNonce() bool { return c.nonceOnScripts() || c.nonceOnStyles() }
 
-// defaultScriptSrcs is the fallback script-src allow-list.
-var defaultScriptSrcs = []string{cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts, cspGoogleAPIs}
-
-// defaultConnectSrcs is the fallback connect-src allow-list.
-var defaultConnectSrcs = []string{
-	cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts, cspGoogleAPIs,
-	cspGoogleStorage, cspDoublefinAll,
+// nonceOnScripts reports whether script-src receives the nonce.
+func (c CSPConfig) nonceOnScripts() bool {
+	return c.NonceMode != NonceModeNone && c.NonceMode != NonceModeStyle
 }
 
-// defaultStyleSrcs is the fallback style-src allow-list (excluding the nonce,
-// which is injected per-request).
-var defaultStyleSrcs = []string{
-	"'unsafe-hashes'",
-	cspSelf, cspDoublefinCDN, cspDoublefinCDNDaily, cspGoogleAccounts,
-	"'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='",
-	"'sha256-ZdHxw9eWtnxUb3mk6tBS+gIiVUPE3pGM470keHPDFlE='",
-	"'sha256-dCNOmK/nSY+12vHzasLXiswzlGT5UHA7jAGYkvmCuQs='",
-	"'sha256-vYd+FsML43MBXhP+pXOhW9h0Cdq43hkCe4Im/yyvhss='",
-	"'sha256-aqNNdDLnnrDOnTNdkJpYlAxKVJtLt9CtFLklmInuUAE='",
-	"'sha256-ez18eoOA3hwtNh/P9f8KPxcOdorR7TwpKOdo2DZqgV4='",
-	"'sha256-HLH8Aj1d/u9Yre92z4+ZKgw39ExiiScZBG3W1Vf5o9g='",
-	"'sha256-deHIoPlRijnpfbTDYsK+8JmDfUBmpwpnb0L/SUV8NeU='",
-	"'sha256-NcGgkTn5U5sLsc2+SWulyTfIqyyjjm9JD9cw9aYa0ek='",
-	"'sha256-CemOtDQpZ5U2c1aMwNP33cQ4r487RzoaoDL7XkXAlKQ='",
-	"'sha256-uCvsNvXCD9uUw1ELbn+9KbUqNulkAQeIqVkQL44hPVE='",
-	"'sha256-ByOXYIXIkfNC3flUR/HoxR4Ak0pjOEF1q8XmtuIa6po='",
+// nonceOnStyles reports whether style-src receives the nonce.
+func (c CSPConfig) nonceOnStyles() bool {
+	return c.NonceMode != NonceModeNone && c.NonceMode != NonceModeScript
+}
+
+// nonceCovers reports whether the policy authorises the element named elem with
+// the per-request nonce, so only such an element may carry it in the markup. A
+// <link> borrows style-src: that is the directive a nonce'd stylesheet lives in.
+func (c CSPConfig) nonceCovers(elem string) bool {
+	switch elem {
+	case "script":
+		return c.nonceOnScripts()
+	case "style", "link":
+		return c.nonceOnStyles()
+	default:
+		return false
+	}
 }
 
 // cspRule builds the Content-Security-Policy header value using the provided
 // CSPConfig sources (falling back to defaults) and an optional per-request nonce.
-// When nonce is non-empty it is appended to both script-src and style-src as
-// 'nonce-<nonce>'.
+// The nonce is appended per CSPConfig.NonceMode; it is never added to a
+// directive the mode excludes, because a nonce makes 'unsafe-inline'
+// ineffective in that directive (CSP3). injectNonce asks nonceCovers for the same
+// decision, so the header and the markup cannot disagree.
 func cspRule(csp CSPConfig, nonce string) string {
-	fontSrcs := orDefault(csp.FontSrcs, defaultFontSrcs)
-	manifestSrcs := orDefault(csp.ManifestSrcs, defaultManifestSrcs)
-	scriptSrcs := orDefault(csp.ScriptSrcs, defaultScriptSrcs)
-	connectSrcs := orDefault(csp.ConnectSrcs, defaultConnectSrcs)
-	styleSrcs := orDefault(csp.StyleSrcs, defaultStyleSrcs)
-
-	styleSrc := strings.Join(styleSrcs, " ")
-	scriptSrc := strings.Join(scriptSrcs, " ")
+	styleSrc := strings.Join(orDefault(csp.StyleSrcs, fallbackStyleSrcs), " ")
+	scriptSrc := strings.Join(orDefault(csp.ScriptSrcs, fallbackScriptSrcs), " ")
 	if nonce != "" {
 		// The same nonce authorizes the inline style and script elements the
 		// SPA shell uses to apply configuration before first paint.
-		styleSrc += " 'nonce-" + nonce + "'"
-		scriptSrc += " 'nonce-" + nonce + "'"
+		nonceSrc := " 'nonce-" + nonce + "'"
+		if csp.nonceOnScripts() {
+			scriptSrc += nonceSrc
+		}
+		if csp.nonceOnStyles() {
+			styleSrc += nonceSrc
+		}
 	}
 
 	directives := []string{
-		"default-src 'self'",
-		"object-src blob:",
-		"font-src " + strings.Join(fontSrcs, " "),
-		"manifest-src " + strings.Join(manifestSrcs, " "),
+		"default-src " + strings.Join(orDefault(csp.DefaultSrcs, fallbackDefaultSrcs), " "),
+		"object-src " + strings.Join(orDefault(csp.ObjectSrcs, fallbackObjectSrcs), " "),
+		"font-src " + strings.Join(orDefault(csp.FontSrcs, fallbackFontSrcs), " "),
+		"manifest-src " + strings.Join(orDefault(csp.ManifestSrcs, fallbackManifestSrcs), " "),
 		"script-src " + scriptSrc,
-		"media-src 'none'",
-		"connect-src " + strings.Join(connectSrcs, " "),
-		"frame-src *",
-		"img-src * blob: data:",
+		"media-src " + strings.Join(orDefault(csp.MediaSrcs, fallbackMediaSrcs), " "),
+		"connect-src " + strings.Join(orDefault(csp.ConnectSrcs, fallbackConnectSrcs), " "),
+		"frame-src " + strings.Join(orDefault(csp.FrameSrcs, fallbackFrameSrcs), " "),
+		"img-src " + strings.Join(orDefault(csp.ImgSrcs, fallbackImgSrcs), " "),
 		"style-src " + styleSrc,
+	}
+	for _, d := range []struct {
+		name string
+		srcs []string
+	}{
+		{"base-uri", csp.BaseURIs},
+		{"form-action", csp.FormActions},
+		{"frame-ancestors", csp.FrameAncestors},
+	} {
+		if len(d.srcs) > 0 {
+			directives = append(directives, d.name+" "+strings.Join(d.srcs, " "))
+		}
 	}
 	return strings.Join(directives, "; ")
 }
@@ -110,6 +150,15 @@ func orDefault(v, def []string) []string {
 	return def
 }
 
+// cspSourceSeparators are the characters that would end the directive a source is
+// space-joined into, or split it into two sources.
+const cspSourceSeparators = ";, \t\n\r\f\v"
+
+// validCSPSource reports whether src is safe to space-join into a directive.
+func validCSPSource(src string) bool {
+	return src != "" && !strings.ContainsAny(src, cspSourceSeparators)
+}
+
 const nonceAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 // settingCSPConfigKey is the default litespa_settings row key for CSP settings.
@@ -120,42 +169,94 @@ func cspConfigKey(frontendName string) string {
 	return scopedSettingKey(settingCSPConfigKey, frontendName)
 }
 
+// cspSourceList names one directive's source list, so Normalize, Validate and
+// sanitize enumerate the fields in a single place and can report which directive
+// a value belongs to.
+type cspSourceList struct {
+	name string
+	srcs *[]string
+}
+
+// sourceLists returns one entry per directive source list.
+func (c *CSPConfig) sourceLists() []cspSourceList {
+	return []cspSourceList{
+		{"default-src", &c.DefaultSrcs},
+		{"font-src", &c.FontSrcs},
+		{"script-src", &c.ScriptSrcs},
+		{"connect-src", &c.ConnectSrcs},
+		{"style-src", &c.StyleSrcs},
+		{"manifest-src", &c.ManifestSrcs},
+		{"img-src", &c.ImgSrcs},
+		{"media-src", &c.MediaSrcs},
+		{"object-src", &c.ObjectSrcs},
+		{"frame-src", &c.FrameSrcs},
+		{"base-uri", &c.BaseURIs},
+		{"form-action", &c.FormActions},
+		{"frame-ancestors", &c.FrameAncestors},
+	}
+}
+
 // Normalize replaces nil source slices with empty slices so JSON marshalling
-// emits [] instead of null for each directive.
+// emits [] instead of null for each directive, and replaces the empty NonceMode
+// with its explicit default so a persisted config states it.
 func (c CSPConfig) Normalize() CSPConfig {
-	if c.FontSrcs == nil {
-		c.FontSrcs = []string{}
+	for _, list := range c.sourceLists() {
+		if *list.srcs == nil {
+			*list.srcs = []string{}
+		}
 	}
-	if c.ScriptSrcs == nil {
-		c.ScriptSrcs = []string{}
-	}
-	if c.ConnectSrcs == nil {
-		c.ConnectSrcs = []string{}
-	}
-	if c.StyleSrcs == nil {
-		c.StyleSrcs = []string{}
-	}
-	if c.ManifestSrcs == nil {
-		c.ManifestSrcs = []string{}
+	if c.NonceMode == "" {
+		c.NonceMode = NonceModeBoth
 	}
 	return c
 }
 
-// Validate checks that CSP source values do not contain characters that could
-// break out of a directive (semicolon, comma, whitespace, control separators)
-// or be empty. Spaces are rejected because sources are space-joined.
+// Validate checks that the nonce mode is known and that CSP source values do not
+// contain characters that could break out of a directive (semicolon, comma,
+// whitespace, control separators) or be empty. Spaces are rejected because
+// sources are space-joined.
 func (c CSPConfig) Validate() error {
-	for _, srcs := range [][]string{c.FontSrcs, c.ScriptSrcs, c.ConnectSrcs, c.StyleSrcs, c.ManifestSrcs} {
-		for _, src := range srcs {
+	switch c.NonceMode {
+	case "", NonceModeBoth, NonceModeScript, NonceModeStyle, NonceModeNone:
+	default:
+		return fmt.Errorf("invalid CSP nonce mode: %q", c.NonceMode)
+	}
+	for _, list := range c.sourceLists() {
+		for _, src := range *list.srcs {
 			if src == "" {
-				return fmt.Errorf("empty CSP source value")
+				return fmt.Errorf("empty CSP source value in %s", list.name)
 			}
-			if strings.ContainsAny(src, ";, \t\n\r\f\v") {
-				return fmt.Errorf("invalid CSP source value: %q", src)
+			if !validCSPSource(src) {
+				return fmt.Errorf("invalid CSP source value in %s: %q", list.name, src)
 			}
 		}
 	}
 	return nil
+}
+
+// sanitize returns c with every source value that could break out of its
+// directive removed, plus one "<directive>: <value>" entry per dropped value so a
+// caller can log what narrowed the policy. The serve path applies it to
+// Config.CSP and SetCSP so a malformed list can never add directives to the
+// header, while the policy is still served: Validate rejects the whole config,
+// which on the serve path would be a harder failure than narrowing it. A nil
+// source is treated as empty, so callers may sanitize before normalizing.
+func (c CSPConfig) sanitize() (CSPConfig, []string) {
+	var dropped []string
+	for _, list := range c.sourceLists() {
+		kept := make([]string, 0, len(*list.srcs))
+		for _, src := range *list.srcs {
+			if validCSPSource(src) {
+				kept = append(kept, src)
+				continue
+			}
+			dropped = append(dropped, list.name+": "+strconv.Quote(src))
+		}
+		if len(kept) != len(*list.srcs) {
+			*list.srcs = kept
+		}
+	}
+	return c, dropped
 }
 
 // LoadCSPConfig reads stored CSP settings for frontendName from litespa_settings.

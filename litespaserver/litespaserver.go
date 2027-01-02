@@ -38,9 +38,13 @@ type Config struct {
 	// before passing.
 	DefaultVersion string
 
-	// CSP overrides the default Content-Security-Policy source allow-lists.
-	// When zero-valued, sensible defaults matching the original doublefin SPA
-	// are used.
+	// CSP overrides the Content-Security-Policy directives. When zero-valued,
+	// every directive falls back to a 'self'-only policy, so a consumer that
+	// serves scripts, styles, fonts or frames from elsewhere, or calls
+	// cross-origin APIs, must declare those sources here. Source values that
+	// could break out of their directive are dropped when the server is built
+	// (and by SetCSP), so a malformed list narrows the policy instead of adding
+	// directives to it.
 	CSP CSPConfig
 
 	// EmbeddedContent, when non-nil, serves index.html and static files
@@ -83,22 +87,72 @@ type Config struct {
 	PublicAuth *ephemeralauth.Config
 }
 
-// CSPConfig parameterises the Content-Security-Policy source allow-lists.
-// Each field corresponds to a CSP directive. When a field is nil or empty,
-// the module falls back to built-in defaults suitable for the doublefin SPA.
+// CSPConfig parameterises the Content-Security-Policy directives. Each list
+// maps to one directive. A nil or empty list falls back to a 'self'-only
+// default: the module assumes no other origin, no inline-style allowance and no
+// wildcard, so a consumer that loads scripts, styles, fonts, frames or calls
+// APIs elsewhere must declare those sources. BaseURIs, FormActions and
+// FrameAncestors are omitted from the header when empty.
 type CSPConfig struct {
+	// DefaultSrcs is the default-src allow-list (fallback: 'self').
+	DefaultSrcs []string
+	// FontSrcs is the font-src allow-list (fallback: 'self').
 	FontSrcs []string
-	// ScriptSrcs is the script-src allow-list. The per-request nonce is
-	// appended to it, and a nonce makes 'unsafe-inline' in the same list
-	// ineffective (CSP3), so an inline script must carry the nonce placeholder.
-	ScriptSrcs   []string
-	ConnectSrcs  []string
-	StyleSrcs    []string
+	// ScriptSrcs is the script-src allow-list (fallback: 'self'). The
+	// per-request nonce is appended to it when NonceMode covers scripts, and a
+	// nonce makes 'unsafe-inline' in the same list ineffective (CSP3), so an
+	// inline script must carry the nonce placeholder.
+	ScriptSrcs []string
+	// ConnectSrcs is the connect-src allow-list (fallback: 'self').
+	ConnectSrcs []string
+	// StyleSrcs is the style-src allow-list (fallback: 'self'). A nonce makes
+	// 'unsafe-inline' ineffective for the whole directive and can never
+	// authorise style attributes, so a runtime CSS-in-JS app (antd/cssinjs)
+	// needs 'unsafe-inline' here plus a NonceMode that leaves style-src
+	// nonce-free.
+	StyleSrcs []string
+	// ManifestSrcs is the manifest-src allow-list (fallback: 'self').
 	ManifestSrcs []string
-	// Disable disables the default behavior of serving a CSP header
+	// ImgSrcs is the img-src allow-list (fallback: 'self' blob: data:).
+	ImgSrcs []string
+	// MediaSrcs is the media-src allow-list (fallback: 'self').
+	MediaSrcs []string
+	// ObjectSrcs is the object-src allow-list (fallback: 'none').
+	ObjectSrcs []string
+	// FrameSrcs is the frame-src allow-list (fallback: 'none').
+	FrameSrcs []string
+	// BaseURIs, FormActions and FrameAncestors are emitted only when non-empty.
+	// Setting FrameAncestors suppresses the X-Frame-Options header: it is the
+	// legacy equivalent, and leaving it would break framing by an origin the
+	// policy allows in every browser that still reads it. The exception is
+	// Disable, where no policy is served and the header is the only protection
+	// left, so X-Frame-Options stays.
+	BaseURIs       []string
+	FormActions    []string
+	FrameAncestors []string
+	// NonceMode selects which directives receive the per-request nonce. The
+	// placeholder substitution in the served markup follows the same selection:
+	// an element governed by a directive the mode excludes does not receive it.
+	NonceMode NonceMode
+	// Disable omits the Content-Security-Policy header entirely.
 	Disable bool
-	// DisableAppendNonce disables appending the per-request nonce to script-src
-	// and style-src. The policy is built around that nonce, so when set the
-	// Content-Security-Policy header is omitted entirely.
-	DisableAppendNonce bool
 }
+
+// NonceMode selects the directives that receive the per-request nonce. A nonce
+// makes 'unsafe-inline' ineffective in the directive it is added to (CSP3), so
+// a consumer that relies on inline styles must not add it to style-src.
+type NonceMode string
+
+const (
+	// NonceModeBoth is the zero value: the nonce is appended to script-src and
+	// style-src, and inline styles must carry the nonce placeholder.
+	NonceModeBoth NonceMode = "both"
+	// NonceModeScript appends the nonce to script-src only, leaving
+	// 'unsafe-inline' effective in style-src.
+	NonceModeScript NonceMode = "script"
+	// NonceModeStyle appends the nonce to style-src only.
+	NonceModeStyle NonceMode = "style"
+	// NonceModeNone omits the nonce from every directive, so 'unsafe-inline'
+	// in the lists takes effect.
+	NonceModeNone NonceMode = "none"
+)
